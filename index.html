@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07110f">
+  <meta name="color-scheme" content="dark">
+  <title>Sigma VPN</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07110f;
+      --panel: rgba(18, 35, 31, .82);
+      --panel-strong: #14251f;
+      --line: rgba(158, 219, 190, .13);
+      --mint: #75f0bd;
+      --mint-strong: #31d99b;
+      --text: #f2fbf6;
+      --muted: #91a99e;
+      --danger: #ff8994;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; margin: 0; }
+    body {
+      min-height: 100svh;
+      overflow-x: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: calc(24px + var(--safe-top)) 20px calc(22px + var(--safe-bottom));
+      background:
+        radial-gradient(ellipse at 50% 8%, rgba(35, 111, 81, .34), transparent 36%),
+        radial-gradient(ellipse at 4% 72%, rgba(13, 88, 69, .16), transparent 35%),
+        radial-gradient(ellipse at 100% 88%, rgba(29, 91, 73, .13), transparent 32%),
+        linear-gradient(155deg, #0b1915 0%, #07110f 48%, #080f13 100%);
+      color: var(--text);
+      font-family: Inter, Roboto, "Segoe UI", system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body::before, body::after {
+      content: "";
+      position: fixed;
+      pointer-events: none;
+      border-radius: 50%;
+      filter: blur(1px);
+      opacity: .48;
+    }
+    body::before {
+      width: 280px; height: 280px; top: -170px; right: -120px;
+      border: 1px solid rgba(117, 240, 189, .12);
+      box-shadow: 0 0 0 28px rgba(117, 240, 189, .025), 0 0 0 58px rgba(117, 240, 189, .018);
+    }
+    body::after {
+      width: 220px; height: 220px; bottom: -155px; left: -120px;
+      border: 1px solid rgba(117, 240, 189, .10);
+      box-shadow: 0 0 0 25px rgba(117, 240, 189, .02), 0 0 0 52px rgba(117, 240, 189, .014);
+    }
+
+    button { font: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button:focus-visible { outline: 2px solid var(--mint); outline-offset: 4px; }
+    .app {
+      position: relative;
+      z-index: 1;
+      width: min(100%, 430px);
+      text-align: center;
+      animation: rise-in .7s cubic-bezier(.2,.8,.2,1) both;
+    }
+    @keyframes rise-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+
+    .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: clamp(42px, 8vh, 68px); }
+    .brand { display: flex; align-items: center; gap: 11px; text-align: left; }
+    .brand-mark {
+      width: 43px; height: 43px; display: grid; place-items: center;
+      border: 1px solid rgba(159, 255, 211, .48); border-radius: 15px;
+      background: linear-gradient(145deg, rgba(117,240,189,.24), rgba(31,130,91,.12));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 8px 26px rgba(35,216,148,.12);
+    }
+    .brand-mark svg { width: 25px; height: 25px; }
+    .brand-name { font-size: 15px; line-height: 1; font-weight: 850; letter-spacing: 2.3px; }
+    .brand-caption { margin-top: 6px; color: #78978a; font-size: 8px; letter-spacing: 2.1px; font-weight: 700; }
+    .top-status {
+      display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px;
+      border: 1px solid var(--line); border-radius: 999px;
+      background: rgba(18, 37, 31, .58); color: #a7bdb2;
+      font-size: 10px; font-weight: 700; letter-spacing: .45px;
+    }
+    .top-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #e4b66e; box-shadow: 0 0 10px rgba(228,182,110,.45); }
+
+    .hero { display: flex; flex-direction: column; align-items: center; }
+    .orb-wrap { position: relative; width: 214px; height: 214px; margin: 0 auto 28px; display: grid; place-items: center; }
+    .orb-ring, .orb-ring::before, .orb-ring::after { position: absolute; inset: 0; border-radius: 50%; }
+    .orb-ring { border: 1px solid rgba(117,240,189,.17); box-shadow: 0 0 0 12px rgba(117,240,189,.025), 0 0 0 27px rgba(117,240,189,.018); }
+    .orb-ring::before { content: ""; inset: 13px; border: 1px dashed rgba(117,240,189,.18); animation: rotate 34s linear infinite; }
+    .orb-ring::after { content: ""; inset: 27px; border: 1px solid rgba(117,240,189,.10); }
+    @keyframes rotate { to { transform: rotate(360deg); } }
+    .orb-core {
+      width: 148px; height: 148px; border-radius: 50%; display: grid; place-items: center;
+      background: radial-gradient(circle at 34% 24%, #235844 0%, #153b2d 43%, #10251f 76%, #0c1c18 100%);
+      border: 1px solid rgba(117,240,189,.32);
+      box-shadow: inset 0 4px 22px rgba(165,255,213,.10), inset 0 -18px 34px rgba(0,0,0,.24), 0 0 48px rgba(43,212,145,.13);
+      transition: border-color .35s, box-shadow .35s, transform .35s;
+    }
+    .orb-core svg { width: 66px; height: 66px; filter: drop-shadow(0 0 15px rgba(117,240,189,.34)); color: var(--mint); }
+    .orb-wrap.connected .orb-core {
+      border-color: rgba(117,240,189,.82);
+      box-shadow: inset 0 4px 22px rgba(165,255,213,.16), 0 0 0 10px rgba(117,240,189,.055), 0 0 70px rgba(43,212,145,.30);
+      transform: scale(1.025);
+    }
+    .orb-wrap.connected .orb-ring { border-color: rgba(117,240,189,.38); box-shadow: 0 0 0 12px rgba(117,240,189,.045), 0 0 0 27px rgba(117,240,189,.027); }
+    .orb-wrap.connected .orb-ring::before { border-color: rgba(117,240,189,.35); }
+
+    .eyebrow { color: #7eaa96; font-size: 9px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase; margin-bottom: 10px; }
+    .status { font-size: clamp(25px, 7vw, 30px); line-height: 1.15; font-weight: 800; letter-spacing: -.8px; }
+    .hint { max-width: 290px; min-height: 38px; margin: 10px auto 28px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+
+    .controls { display: grid; gap: 12px; width: 100%; }
+    .country-button, .start-button {
+      position: relative; width: 100%; min-height: 66px; display: flex; align-items: center;
+      border-radius: 19px; transition: transform .16s ease, border-color .2s, background .2s, box-shadow .2s;
+    }
+    .country-button:active, .start-button:active { transform: scale(.985); }
+    .country-button {
+      justify-content: flex-start; gap: 13px; padding: 0 18px; text-align: left;
+      color: var(--text); border: 1px solid rgba(155,215,184,.17);
+      background: linear-gradient(115deg, rgba(26,52,43,.90), rgba(16,35,30,.88));
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.035), 0 10px 24px rgba(0,0,0,.10);
+    }
+    .country-button:active { border-color: rgba(117,240,189,.48); }
+    .country-icon { width: 39px; height: 39px; display: grid; place-items: center; border-radius: 13px; background: rgba(117,240,189,.09); font-size: 21px; flex: 0 0 auto; }
+    .country-copy { flex: 1; min-width: 0; }
+    .country-label { display: block; color: #7f9b8e; font-size: 9px; font-weight: 800; letter-spacing: 1.45px; margin-bottom: 5px; }
+    .country-value { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 750; }
+    .chevron { color: #80a996; font-size: 21px; font-weight: 300; margin-left: 5px; }
+    .start-button {
+      justify-content: center; gap: 10px; min-height: 64px; color: #062117;
+      background: linear-gradient(105deg, #9af4c9 0%, #59e6ad 48%, #2cc98f 100%);
+      box-shadow: 0 13px 30px rgba(38,205,141,.19), inset 0 1px 0 rgba(255,255,255,.55);
+      font-size: 15px; font-weight: 850; letter-spacing: .15px;
+    }
+    .start-button::after { content: ""; position: absolute; inset: 1px; border-radius: 18px; border: 1px solid rgba(255,255,255,.18); pointer-events: none; }
+    .start-button.stop { color: #2a0a11; background: linear-gradient(105deg, #ffb2b7, #f27b8b 54%, #e96479); box-shadow: 0 13px 30px rgba(230,88,111,.17), inset 0 1px 0 rgba(255,255,255,.5); }
+    .start-icon { width: 22px; height: 22px; display: grid; place-items: center; }
+    .start-icon svg { width: 20px; height: 20px; }
+    .country-button:disabled { opacity: .55; cursor: not-allowed; }
+    .footer { margin-top: 28px; display: flex; justify-content: center; align-items: center; gap: 7px; color: #668578; font-size: 9px; letter-spacing: 1.35px; font-weight: 750; }
+    .footer-line { height: 1px; width: 24px; background: linear-gradient(90deg, transparent, rgba(117,240,189,.32)); }
+    .footer-line:last-child { transform: rotate(180deg); }
+
+    .sheet-backdrop {
+      position: fixed; inset: 0; z-index: 5; display: flex; align-items: flex-end; justify-content: center;
+      padding: 12px 12px calc(12px + var(--safe-bottom)); background: rgba(1,8,6,.68);
+      backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px);
+      opacity: 0; visibility: hidden; transition: opacity .22s, visibility .22s;
+    }
+    .sheet-backdrop.open { opacity: 1; visibility: visible; }
+    .sheet {
+      width: min(100%, 430px); max-height: min(78svh, 620px); overflow: auto;
+      padding: 12px 18px 20px; border: 1px solid rgba(150,220,184,.16); border-radius: 27px;
+      background: linear-gradient(155deg, #1a3028, #102019 75%); box-shadow: 0 22px 80px rgba(0,0,0,.56);
+      transform: translateY(18px); transition: transform .24s cubic-bezier(.2,.8,.2,1);
+    }
+    .sheet-backdrop.open .sheet { transform: translateY(0); }
+    .sheet-grip { width: 38px; height: 4px; border-radius: 99px; background: rgba(191,225,205,.24); margin: 0 auto 19px; }
+    .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; text-align: left; }
+    .sheet-title { font-size: 18px; font-weight: 850; letter-spacing: -.3px; }
+    .sheet-subtitle { margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .close { width: 36px; height: 36px; border-radius: 12px; background: rgba(255,255,255,.06); color: #d7eee2; font-size: 21px; }
+    .country-list { display: grid; gap: 8px; }
+    .country-option {
+      width: 100%; display: flex; align-items: center; gap: 12px; padding: 13px 12px; border-radius: 15px;
+      color: var(--text); text-align: left; border: 1px solid rgba(155,215,184,.10);
+      background: rgba(255,255,255,.035); transition: .18s;
+    }
+    .country-option.selected { background: rgba(70,174,126,.13); border-color: rgba(117,240,189,.55); }
+    .country-option:active { transform: scale(.99); }
+    .country-option:disabled { opacity: .48; cursor: not-allowed; }
+    .flag { width: 35px; text-align: center; font-size: 24px; }
+    .country-name { flex: 1; font-size: 13px; font-weight: 750; }
+    .country-state { color: #86a697; font-size: 10px; }
+    .country-option.selected .country-state { color: var(--mint); }
+
+    .toast {
+      position: fixed; z-index: 10; left: 18px; right: 18px; bottom: calc(18px + var(--safe-bottom));
+      max-width: 390px; margin: auto; padding: 13px 15px; border: 1px solid rgba(117,240,189,.24);
+      border-radius: 14px; background: #17362a; color: #effff6; font-size: 12px; line-height: 1.45;
+      box-shadow: 0 12px 35px #0009; opacity: 0; transform: translateY(12px); pointer-events: none; transition: .2s;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.error { background: #40252b; border-color: #98505b; }
+
+    @media (max-height: 690px) {
+      body { align-items: flex-start; }
+      .topbar { margin-bottom: 28px; }
+      .orb-wrap { width: 164px; height: 164px; margin-bottom: 19px; }
+      .orb-core { width: 116px; height: 116px; }
+      .orb-core svg { width: 54px; height: 54px; }
+      .hint { margin-bottom: 18px; }
+      .footer { margin-top: 18px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M16 3.5 26 7v8.1c0 6.4-4.1 10.9-10 13.4C10.1 26 6 21.5 6 15.1V7l10-3.5Z" stroke="#9AF4C9" stroke-width="1.7"/><path d="m11.2 18.8 4.7-8.4 4.9 8.4M13.1 15.7h5.8" stroke="#D8FFEA" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div>
+          <div class="brand-name">SIGMA VPN</div>
+          <div class="brand-caption">PRIVATE CONNECTION</div>
+        </div>
+      </div>
+      <div class="top-status"><span class="top-status-dot" id="topStatusDot"></span><span id="topStatusText">НЕ ПОДКЛЮЧЕНО</span></div>
+    </header>
+
+    <section class="hero" aria-live="polite">
+      <div class="orb-wrap" id="orb">
+        <div class="orb-ring"></div>
+        <div class="orb-core">
+          <svg viewBox="0 0 72 72" fill="none" aria-hidden="true">
+            <path d="M36 8 57 16v16.5c0 13.2-8.5 22.7-21 29.5C23.5 55.2 15 45.7 15 32.5V16L36 8Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+            <path d="M26 36.5 33 43l14-16" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+      <div class="eyebrow">ВАША ЦИФРОВАЯ ЗАЩИТА</div>
+      <div class="status" id="status">VPN выключен</div>
+      <p class="hint" id="hint">Выбери страну и нажми «Запустить»</p>
+    </section>
+
+    <section class="controls" aria-label="Управление VPN">
+      <button class="country-button" id="countryButton" type="button" onclick="openCountries()">
+        <span class="country-icon" id="selectedFlag">🌍</span>
+        <span class="country-copy">
+          <span class="country-label">ЛОКАЦИЯ СЕРВЕРА</span>
+          <span class="country-value" id="selectedCountry">Выбрать страну</span>
+        </span>
+        <span class="chevron" aria-hidden="true">›</span>
+      </button>
+      <button class="start-button" id="startButton" type="button" onclick="toggleVpn()">
+        <span class="start-icon" id="startIcon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M12 3v9m-6.4-5a8 8 0 1 0 12.8 0" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
+        </span>
+        <span id="startText">Запустить</span>
+      </button>
+    </section>
+
+    <footer class="footer"><span class="footer-line"></span><span>ЗАЩИЩЁННОЕ СОЕДИНЕНИЕ</span><span class="footer-line"></span></footer>
+  </main>
+
+  <div class="sheet-backdrop" id="countrySheet" role="dialog" aria-modal="true" aria-label="Выбор страны" onclick="backdropClose(event)">
+    <section class="sheet">
+      <div class="sheet-grip"></div>
+      <div class="sheet-head">
+        <div><div class="sheet-title">Выбери страну</div><div class="sheet-subtitle">Выбери доступную локацию сервера</div></div>
+        <button class="close" type="button" onclick="closeCountries()" aria-label="Закрыть">×</button>
+      </div>
+      <div class="country-list" id="countryList"></div>
+    </section>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    // Android bridge contract:
+    // getCountriesJson() -> [{code,name,flag,available}]
+    // selectCountry(code), connect(), disconnect(), getStatusJson()
+    // The native Android layer must start a real WireGuard tunnel.
+    const FALLBACK_COUNTRIES = [
+      {code:'NL',name:'Нидерланды',flag:'🇳🇱',available:false},
+      {code:'DE',name:'Германия',flag:'🇩🇪',available:false},
+      {code:'FR',name:'Франция',flag:'🇫🇷',available:false},
+      {code:'GB',name:'Великобритания',flag:'🇬🇧',available:false},
+      {code:'US',name:'США',flag:'🇺🇸',available:false},
+      {code:'PL',name:'Польша',flag:'🇵🇱',available:false},
+      {code:'CH',name:'Швейцария',flag:'🇨🇭',available:false}
+    ];
+    let countries = FALLBACK_COUNTRIES;
+    let selected = null;
+    let connected = false;
+    let toastTimer;
+    const $ = id => document.getElementById(id);
+
+    function showToast(message, error=false) {
+      const el = $('toast');
+      el.textContent = message;
+      el.classList.toggle('error', error);
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+    function bridge() { return window.SigmaNative || null; }
+    function loadCountries() {
+      const native = bridge();
+      if (native && typeof native.getCountriesJson === 'function') {
+        try {
+          const parsed = JSON.parse(native.getCountriesJson() || '[]');
+          if (Array.isArray(parsed) && parsed.length) countries = parsed;
+        } catch (e) { showToast('Не удалось загрузить список стран.', true); }
+      }
+      renderCountries();
+    }
+    function renderCountries() {
+      const root = $('countryList');
+      root.replaceChildren();
+      countries.forEach(country => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'country-option' + (selected?.code === country.code ? ' selected' : '');
+        const flag = document.createElement('span');
+        flag.className = 'flag';
+        flag.textContent = country.flag || '🌐';
+        const name = document.createElement('span');
+        name.className = 'country-name';
+        name.textContent = country.name;
+        const state = document.createElement('span');
+        state.className = 'country-state';
+        state.textContent = country.available === false ? 'Сервер не настроен' : (selected?.code === country.code ? 'Выбрана ✓' : 'Доступна');
+        button.append(flag, name, state);
+        button.addEventListener('click', () => chooseCountry(country));
+        root.append(button);
+      });
+    }
+    function openCountries() {
+      if (connected) return;
+      loadCountries();
+      $('countrySheet').classList.add('open');
+    }
+    function closeCountries() { $('countrySheet').classList.remove('open'); }
+    function backdropClose(event) { if (event.target === $('countrySheet')) closeCountries(); }
+    function chooseCountry(country) {
+      if (connected) { showToast('Сначала останови VPN, чтобы сменить страну.', true); return; }
+      selected = country;
+      $('selectedFlag').textContent = country.flag || '🌐';
+      $('selectedCountry').textContent = country.name;
+      if (bridge() && typeof bridge().selectCountry === 'function') bridge().selectCountry(country.code);
+      renderCountries();
+      closeCountries();
+      $('hint').textContent = country.available === false
+        ? 'Локация выбрана. Сервер для неё ещё не подключён.'
+        : 'Локация выбрана. Можно запускать защищённое соединение.';
+    }
+    function renderStatus(status = {}) {
+      connected = !!status.connected;
+      $('orb').classList.toggle('connected', connected);
+      $('status').textContent = connected ? 'VPN подключён' : 'VPN выключен';
+      $('topStatusText').textContent = connected ? 'ЗАЩИЩЕНО' : 'НЕ ПОДКЛЮЧЕНО';
+      $('topStatusDot').style.background = connected ? '#75f0bd' : '#e4b66e';
+      $('topStatusDot').style.boxShadow = connected ? '0 0 10px rgba(117,240,189,.65)' : '0 0 10px rgba(228,182,110,.45)';
+      $('hint').textContent = connected
+        ? 'Защищённое соединение активно'
+        : (selected ? (selected.available === false ? 'Сервер для выбранной страны ещё не настроен.' : 'Локация выбрана. Можно запускать VPN.') : 'Выбери страну и нажми «Запустить»');
+      $('startText').textContent = connected ? 'Остановить VPN' : 'Запустить';
+      $('startIcon').innerHTML = connected
+        ? '<svg viewBox="0 0 24 24" fill="none"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3v9m-6.4-5a8 8 0 1 0 12.8 0" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>';
+      $('startButton').classList.toggle('stop', connected);
+      $('countryButton').disabled = connected;
+    }
+    function toggleVpn() {
+      const native = bridge();
+      if (!native) { showToast('Для подключения нужен Android-модуль внутри APK.', true); return; }
+      if (connected) {
+        if (typeof native.disconnect === 'function') native.disconnect();
+        else showToast('В Android-модуле не реализовано отключение VPN.', true);
+        return;
+      }
+      if (!selected) { showToast('Сначала выбери страну.', true); return; }
+      if (selected.available === false) { showToast('Для этой страны пока не настроен VPN-сервер.', true); return; }
+      if (typeof native.connect !== 'function') { showToast('В Android-модуле ещё не подключён WireGuard.', true); return; }
+      showToast('Запрашивается разрешение Android на VPN…');
+      native.connect();
+    }
+    window.SigmaApp = {
+      onCountries(list) { if (Array.isArray(list)) { countries = list; renderCountries(); } },
+      onCountrySelected(code) {
+        selected = countries.find(c => c.code === code) || selected;
+        if (selected) {
+          $('selectedFlag').textContent = selected.flag || '🌐';
+          $('selectedCountry').textContent = selected.name;
+        }
+      },
+      onStatus(status) { renderStatus(status || {}); },
+      onError(message) { showToast(String(message), true); }
+    };
+    window.addEventListener('keydown', event => { if (event.key === 'Escape') closeCountries(); });
+    window.addEventListener('load', () => {
+      loadCountries();
+      const native = bridge();
+      if (native && typeof native.getStatusJson === 'function') {
+        try { renderStatus(JSON.parse(native.getStatusJson() || '{}')); } catch (e) { /* Native status not ready yet. */ }
+      }
+    });
+  </script>
+</body>
+</html>

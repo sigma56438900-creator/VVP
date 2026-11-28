@@ -1,0 +1,1063 @@
+name: Sigma VPN Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Sigma VPN for Android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Generate complete Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname 'settings.gradle.kts')"
+          cat > 'settings.gradle.kts' <<'SIGMA_FILE_01_END'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          
+          rootProject.name = "SigmaVPN"
+          include(":app")
+          SIGMA_FILE_01_END
+
+          mkdir -p "$(dirname 'build.gradle.kts')"
+          cat > 'build.gradle.kts' <<'SIGMA_FILE_02_END'
+          plugins {
+              id("com.android.application") version "8.13.2" apply false
+          }
+          SIGMA_FILE_02_END
+
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'SIGMA_FILE_03_END'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          org.gradle.parallel=true
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          SIGMA_FILE_03_END
+
+          mkdir -p "$(dirname 'app/build.gradle.kts')"
+          cat > 'app/build.gradle.kts' <<'SIGMA_FILE_04_END'
+          plugins {
+              id("com.android.application")
+          }
+          
+          android {
+              namespace = "com.sigma.vpn"
+              compileSdk = 36
+          
+              defaultConfig {
+                  applicationId = "com.sigma.vpn"
+                  minSdk = 31
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+          
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+                  isCoreLibraryDesugaringEnabled = true
+              }
+          
+              packaging {
+                  resources {
+                      excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
+                  }
+              }
+          }
+          
+          dependencies {
+              implementation("com.wireguard.android:tunnel:1.0.20260315")
+              coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.3")
+          }
+          SIGMA_FILE_04_END
+
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'SIGMA_FILE_05_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+          
+              <application
+                  android:allowBackup="false"
+                  android:label="Sigma VPN"
+                  android:theme="@style/AppTheme"
+                  android:usesCleartextTraffic="false">
+          
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="keyboard|keyboardHidden|orientation|screenSize"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+          
+                  <service
+                      android:name="com.wireguard.android.backend.GoBackend$VpnService"
+                      android:permission="android.permission.BIND_VPN_SERVICE"
+                      android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          SIGMA_FILE_05_END
+
+          mkdir -p "$(dirname 'app/src/main/res/values/styles.xml')"
+          cat > 'app/src/main/res/values/styles.xml' <<'SIGMA_FILE_06_END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#75F0BD</item>
+                  <item name="android:statusBarColor">#07110F</item>
+                  <item name="android:navigationBarColor">#07110F</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:windowActionModeOverlay">true</item>
+                  <item name="android:windowBackground">#07110F</item>
+              </style>
+          </resources>
+          SIGMA_FILE_06_END
+
+          mkdir -p "$(dirname 'app/src/main/java/com/sigma/vpn/SecureConfigStore.java')"
+          cat > 'app/src/main/java/com/sigma/vpn/SecureConfigStore.java' <<'SIGMA_FILE_07_END'
+          package com.sigma.vpn;
+          
+          import android.security.keystore.KeyGenParameterSpec;
+          import android.security.keystore.KeyProperties;
+          
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.nio.ByteBuffer;
+          import java.nio.charset.StandardCharsets;
+          import java.security.KeyStore;
+          import javax.crypto.Cipher;
+          import javax.crypto.KeyGenerator;
+          import javax.crypto.SecretKey;
+          import javax.crypto.spec.GCMParameterSpec;
+          
+          /** Stores each WireGuard profile encrypted with an AES-GCM key held by Android Keystore. */
+          final class SecureConfigStore {
+              private static final String STORE = "AndroidKeyStore";
+              private static final String KEY_ALIAS = "sigma_vpn_profile_key_v1";
+              private static final int IV_LENGTH = 12;
+              private static final int MAX_CONFIG_BYTES = 128 * 1024;
+              private final File directory;
+          
+              SecureConfigStore(File filesDir) throws Exception {
+                  directory = new File(filesDir, "wireguard_profiles");
+                  if (!directory.exists() && !directory.mkdirs()) {
+                      throw new IllegalStateException("Не удалось создать защищённую папку профилей.");
+                  }
+                  getOrCreateKey();
+              }
+          
+              boolean hasProfile(String countryCode) {
+                  return profileFile(countryCode).isFile();
+              }
+          
+              void save(String countryCode, String config) throws Exception {
+                  byte[] plain = config.getBytes(StandardCharsets.UTF_8);
+                  if (plain.length == 0 || plain.length > MAX_CONFIG_BYTES) {
+                      throw new IllegalArgumentException("Размер конфигурации должен быть меньше 128 КБ.");
+                  }
+                  Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                  cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+                  byte[] iv = cipher.getIV();
+                  byte[] encrypted = cipher.doFinal(plain);
+                  ByteBuffer output = ByteBuffer.allocate(1 + iv.length + encrypted.length);
+                  output.put((byte) iv.length);
+                  output.put(iv);
+                  output.put(encrypted);
+          
+                  File target = profileFile(countryCode);
+                  File temporary = new File(directory, target.getName() + ".tmp");
+                  try (FileOutputStream stream = new FileOutputStream(temporary)) {
+                      stream.write(output.array());
+                      stream.getFD().sync();
+                  }
+                  if (!temporary.renameTo(target)) {
+                      if (target.exists() && !target.delete()) {
+                          temporary.delete();
+                          throw new IllegalStateException("Не удалось обновить профиль.");
+                      }
+                      if (!temporary.renameTo(target)) {
+                          temporary.delete();
+                          throw new IllegalStateException("Не удалось сохранить профиль.");
+                      }
+                  }
+              }
+          
+              String load(String countryCode) throws Exception {
+                  File file = profileFile(countryCode);
+                  if (!file.isFile()) throw new IllegalStateException("Для этой страны ещё не добавлена конфигурация сервера.");
+                  long length = file.length();
+                  if (length < 1 + IV_LENGTH + 16 || length > MAX_CONFIG_BYTES + 64) {
+                      throw new IllegalStateException("Файл профиля повреждён или имеет неверный размер.");
+                  }
+                  byte[] stored = new byte[(int) length];
+                  try (FileInputStream stream = new FileInputStream(file)) {
+                      int offset = 0;
+                      while (offset < stored.length) {
+                          int count = stream.read(stored, offset, stored.length - offset);
+                          if (count < 0) throw new IllegalStateException("Файл профиля прочитан не полностью.");
+                          offset += count;
+                      }
+                  }
+                  ByteBuffer input = ByteBuffer.wrap(stored);
+                  int ivLength = Byte.toUnsignedInt(input.get());
+                  if (ivLength != IV_LENGTH || input.remaining() <= ivLength) {
+                      throw new IllegalStateException("Неверный формат защищённого профиля.");
+                  }
+                  byte[] iv = new byte[ivLength];
+                  input.get(iv);
+                  byte[] encrypted = new byte[input.remaining()];
+                  input.get(encrypted);
+          
+                  Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                  cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, iv));
+                  return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+              }
+          
+              private File profileFile(String countryCode) {
+                  if (countryCode == null || !countryCode.matches("[A-Z]{2}")) {
+                      throw new IllegalArgumentException("Неверный код страны.");
+                  }
+                  return new File(directory, countryCode + ".wgenc");
+              }
+          
+              private SecretKey getOrCreateKey() throws Exception {
+                  KeyStore keyStore = KeyStore.getInstance(STORE);
+                  keyStore.load(null);
+                  if (keyStore.containsAlias(KEY_ALIAS)) {
+                      return (SecretKey) keyStore.getKey(KEY_ALIAS, null);
+                  }
+                  KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE);
+                  KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                          KEY_ALIAS,
+                          KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                          .setRandomizedEncryptionRequired(true)
+                          .build();
+                  generator.init(spec);
+                  return generator.generateKey();
+              }
+          }
+          SIGMA_FILE_07_END
+
+          mkdir -p "$(dirname 'app/src/main/java/com/sigma/vpn/MainActivity.java')"
+          cat > 'app/src/main/java/com/sigma/vpn/MainActivity.java' <<'SIGMA_FILE_08_END'
+          package com.sigma.vpn;
+          
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.VpnService;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.Window;
+          import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          
+          import com.wireguard.android.backend.GoBackend;
+          import com.wireguard.android.backend.Tunnel;
+          import com.wireguard.config.Config;
+          
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          
+          import java.io.ByteArrayInputStream;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.nio.charset.StandardCharsets;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          
+          public final class MainActivity extends Activity {
+              private static final int REQUEST_VPN_PERMISSION = 7401;
+              private static final int REQUEST_CONFIG_FILE = 7402;
+              private static final int MAX_CONFIG_BYTES = 128 * 1024;
+          
+              private static final String[][] COUNTRIES = {
+                      {"NL", "Нидерланды", "🇳🇱"},
+                      {"DE", "Германия", "🇩🇪"},
+                      {"FR", "Франция", "🇫🇷"},
+                      {"GB", "Великобритания", "🇬🇧"},
+                      {"US", "США", "🇺🇸"},
+                      {"PL", "Польша", "🇵🇱"},
+                      {"CH", "Швейцария", "🇨🇭"}
+              };
+          
+              private WebView webView;
+              private GoBackend backend;
+              private Tunnel tunnel;
+              private SecureConfigStore configStore;
+              private final ExecutorService worker = Executors.newSingleThreadExecutor();
+              private volatile boolean connected = false;
+              private volatile String selectedCountry = "NL";
+              private String pendingCountry = null;
+              private boolean waitingForVpnPermission = false;
+          
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  Window window = getWindow();
+                  window.setStatusBarColor(android.graphics.Color.rgb(7, 17, 15));
+                  window.setNavigationBarColor(android.graphics.Color.rgb(7, 17, 15));
+                  window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+          
+                  selectedCountry = getSharedPreferences("sigma", MODE_PRIVATE)
+                          .getString("selected_country", "NL");
+          
+                  try {
+                      configStore = new SecureConfigStore(getFilesDir());
+                      backend = new GoBackend(getApplicationContext());
+                      tunnel = new Tunnel() {
+                          @Override public String getName() { return "sigma"; }
+                          @Override public void onStateChange(Tunnel.State newState) {
+                              connected = newState == Tunnel.State.UP;
+                              sendStatusToWeb();
+                          }
+                      };
+                  } catch (Exception e) {
+                      showError("Не удалось инициализировать WireGuard: " + safeMessage(e));
+                  }
+          
+                  webView = new WebView(this);
+                  webView.setBackgroundColor(android.graphics.Color.rgb(7, 17, 15));
+                  webView.getSettings().setJavaScriptEnabled(true);
+                  webView.getSettings().setDomStorageEnabled(false);
+                  webView.getSettings().setAllowFileAccess(true);
+                  webView.getSettings().setAllowContentAccess(false);
+                  webView.getSettings().setAllowFileAccessFromFileURLs(false);
+                  webView.getSettings().setAllowUniversalAccessFromFileURLs(false);
+                  webView.addJavascriptInterface(new SigmaBridge(), "SigmaNative");
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          return !request.getUrl().toString().startsWith("file:///android_asset/");
+                      }
+                  });
+                  setContentView(webView);
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+          
+              private static String safeMessage(Throwable error) {
+                  String message = error.getMessage();
+                  if (message == null || message.trim().isEmpty()) return error.getClass().getSimpleName();
+                  return message.length() > 180 ? message.substring(0, 180) : message;
+              }
+          
+              private String countryName(String code) {
+                  for (String[] country : COUNTRIES) if (country[0].equals(code)) return country[1];
+                  return "Выбранная страна";
+              }
+          
+              private JSONArray countriesJson() {
+                  JSONArray array = new JSONArray();
+                  for (String[] country : COUNTRIES) {
+                      JSONObject item = new JSONObject();
+                      try {
+                          item.put("code", country[0]);
+                          item.put("name", country[1]);
+                          item.put("flag", country[2]);
+                          item.put("available", configStore != null && configStore.hasProfile(country[0]));
+                          array.put(item);
+                      } catch (Exception ignored) { }
+                  }
+                  return array;
+              }
+          
+              private void sendJs(String script) {
+                  runOnUiThread(() -> {
+                      if (webView != null) webView.evaluateJavascript(script, null);
+                  });
+              }
+          
+              private void sendStatusToWeb() {
+                  try {
+                      JSONObject status = new JSONObject();
+                      status.put("connected", connected);
+                      status.put("country", selectedCountry);
+                      status.put("countryName", countryName(selectedCountry));
+                      sendJs("window.SigmaApp && window.SigmaApp.onStatus(" + status + ");");
+                  } catch (Exception ignored) { }
+              }
+          
+              private void sendCountriesToWeb() {
+                  sendJs("window.SigmaApp && window.SigmaApp.onCountries(" + countriesJson() + ");");
+              }
+          
+              private void showError(String message) {
+                  sendJs("window.SigmaApp && window.SigmaApp.onError(" + JSONObject.quote(message) + ");");
+              }
+          
+              private void selectCountry(String code) {
+                  if (connected) {
+                      showError("Сначала останови VPN, чтобы сменить страну.");
+                      return;
+                  }
+                  boolean known = false;
+                  for (String[] item : COUNTRIES) if (item[0].equals(code)) known = true;
+                  if (!known) {
+                      showError("Эта страна пока не поддерживается.");
+                      return;
+                  }
+                  selectedCountry = code;
+                  getSharedPreferences("sigma", MODE_PRIVATE).edit()
+                          .putString("selected_country", code).apply();
+          
+                  if (configStore != null && configStore.hasProfile(code)) {
+                      sendCountriesToWeb();
+                      sendJs("window.SigmaApp && window.SigmaApp.onCountrySelected(" + JSONObject.quote(code) + ");");
+                      return;
+                  }
+          
+                  pendingCountry = code;
+                  Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  picker.addCategory(Intent.CATEGORY_OPENABLE);
+                  picker.setType("*/*");
+                  try {
+                      startActivityForResult(picker, REQUEST_CONFIG_FILE);
+                  } catch (Exception e) {
+                      showError("Не удалось открыть выбор файла конфигурации.");
+                  }
+              }
+          
+              private byte[] readLimited(InputStream input) throws Exception {
+                  ByteArrayOutputStream output = new ByteArrayOutputStream();
+                  byte[] buffer = new byte[8192];
+                  int total = 0;
+                  int count;
+                  while ((count = input.read(buffer)) != -1) {
+                      total += count;
+                      if (total > MAX_CONFIG_BYTES) throw new IllegalArgumentException("Файл больше 128 КБ.");
+                      output.write(buffer, 0, count);
+                  }
+                  return output.toByteArray();
+              }
+          
+              private void importConfig(Uri uri) {
+                  final String country = pendingCountry;
+                  pendingCountry = null;
+                  if (country == null) return;
+                  worker.execute(() -> {
+                      try (InputStream input = getContentResolver().openInputStream(uri)) {
+                          if (input == null) throw new IllegalArgumentException("Не удалось прочитать файл.");
+                          byte[] bytes = readLimited(input);
+                          Config parsed = Config.parse(new ByteArrayInputStream(bytes));
+                          if (parsed.getPeers().isEmpty() || !parsed.getPeers().get(0).getEndpoint().isPresent()) {
+                              throw new IllegalArgumentException("В конфигурации не найден VPN-сервер (Peer/Endpoint).");
+                          }
+                          String configText = new String(bytes, StandardCharsets.UTF_8);
+                          configStore.save(country, configText);
+                          selectedCountry = country;
+                          getSharedPreferences("sigma", MODE_PRIVATE).edit()
+                                  .putString("selected_country", country).apply();
+                          runOnUiThread(() -> {
+                              sendCountriesToWeb();
+                              sendJs("window.SigmaApp && window.SigmaApp.onCountrySelected(" + JSONObject.quote(country) + ");");
+                              sendStatusToWeb();
+                          });
+                      } catch (Exception e) {
+                          showError("Конфигурация не добавлена: " + safeMessage(e));
+                          sendCountriesToWeb();
+                      }
+                  });
+              }
+          
+              private void requestConnect() {
+                  if (connected) return;
+                  if (backend == null || tunnel == null || configStore == null) {
+                      showError("VPN-модуль не инициализирован. Перезапусти приложение.");
+                      return;
+                  }
+                  if (!configStore.hasProfile(selectedCountry)) {
+                      showError("Для этой страны нет конфигурации. Нажми «Выбрать страну» и добавь файл .conf.");
+                      return;
+                  }
+                  Intent permissionIntent = VpnService.prepare(this);
+                  if (permissionIntent != null) {
+                      waitingForVpnPermission = true;
+                      startActivityForResult(permissionIntent, REQUEST_VPN_PERMISSION);
+                  } else {
+                      startTunnel();
+                  }
+              }
+          
+              private void startTunnel() {
+                  final String country = selectedCountry;
+                  worker.execute(() -> {
+                      try {
+                          String raw = configStore.load(country);
+                          Config config = Config.parse(new ByteArrayInputStream(raw.getBytes(StandardCharsets.UTF_8)));
+                          backend.setState(tunnel, Tunnel.State.UP, config);
+                          connected = backend.getState(tunnel) == Tunnel.State.UP;
+                          sendStatusToWeb();
+                          if (!connected) showError("WireGuard не смог включить туннель.");
+                      } catch (Exception e) {
+                          connected = false;
+                          sendStatusToWeb();
+                          showError("Не удалось запустить VPN: " + safeMessage(e));
+                      }
+                  });
+              }
+          
+              private void stopTunnel() {
+                  if (backend == null || tunnel == null) return;
+                  worker.execute(() -> {
+                      try {
+                          backend.setState(tunnel, Tunnel.State.DOWN, null);
+                          connected = false;
+                          sendStatusToWeb();
+                      } catch (Exception e) {
+                          showError("Не удалось остановить VPN: " + safeMessage(e));
+                      }
+                  });
+              }
+          
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
+                  if (requestCode == REQUEST_VPN_PERMISSION) {
+                      boolean shouldConnect = waitingForVpnPermission;
+                      waitingForVpnPermission = false;
+                      if (resultCode == RESULT_OK && shouldConnect) startTunnel();
+                      else if (shouldConnect) showError("Разрешение Android на VPN не выдано.");
+                  } else if (requestCode == REQUEST_CONFIG_FILE) {
+                      if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                          importConfig(data.getData());
+                      } else {
+                          pendingCountry = null;
+                          showError("Импорт конфигурации отменён. Для этой страны VPN пока не настроен.");
+                      }
+                  }
+              }
+          
+              @Override
+              protected void onDestroy() {
+                  if (webView != null) {
+                      webView.removeJavascriptInterface("SigmaNative");
+                      webView.destroy();
+                      webView = null;
+                  }
+                  worker.shutdown();
+                  super.onDestroy();
+              }
+          
+              private final class SigmaBridge {
+                  @JavascriptInterface
+                  public String getCountriesJson() { return countriesJson().toString(); }
+          
+                  @JavascriptInterface
+                  public String getStatusJson() {
+                      try {
+                          JSONObject status = new JSONObject();
+                          status.put("connected", connected);
+                          status.put("country", selectedCountry);
+                          status.put("countryName", countryName(selectedCountry));
+                          return status.toString();
+                      } catch (Exception e) { return "{\"connected\":false}"; }
+                  }
+          
+                  @JavascriptInterface
+                  public void selectCountry(String code) {
+                      runOnUiThread(() -> MainActivity.this.selectCountry(code));
+                  }
+          
+                  @JavascriptInterface
+                  public void connect() { runOnUiThread(MainActivity.this::requestConnect); }
+          
+                  @JavascriptInterface
+                  public void disconnect() { runOnUiThread(MainActivity.this::stopTunnel); }
+              }
+          }
+          SIGMA_FILE_08_END
+
+          mkdir -p "$(dirname 'app/src/main/assets/index.html')"
+          cat > 'app/src/main/assets/index.html' <<'SIGMA_FILE_09_END'
+          <!doctype html>
+          <html lang="ru">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+            <meta name="theme-color" content="#07110f">
+            <meta name="color-scheme" content="dark">
+            <title>Sigma VPN</title>
+            <style>
+              :root {
+                color-scheme: dark;
+                --bg: #07110f;
+                --panel: rgba(18, 35, 31, .82);
+                --panel-strong: #14251f;
+                --line: rgba(158, 219, 190, .13);
+                --mint: #75f0bd;
+                --mint-strong: #31d99b;
+                --text: #f2fbf6;
+                --muted: #91a99e;
+                --danger: #ff8994;
+                --safe-top: env(safe-area-inset-top, 0px);
+                --safe-bottom: env(safe-area-inset-bottom, 0px);
+              }
+          
+              * { box-sizing: border-box; }
+              html, body { min-height: 100%; margin: 0; }
+              body {
+                min-height: 100svh;
+                overflow-x: hidden;
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                padding: calc(24px + var(--safe-top)) 20px calc(22px + var(--safe-bottom));
+                background:
+                  radial-gradient(ellipse at 50% 8%, rgba(35, 111, 81, .34), transparent 36%),
+                  radial-gradient(ellipse at 4% 72%, rgba(13, 88, 69, .16), transparent 35%),
+                  radial-gradient(ellipse at 100% 88%, rgba(29, 91, 73, .13), transparent 32%),
+                  linear-gradient(155deg, #0b1915 0%, #07110f 48%, #080f13 100%);
+                color: var(--text);
+                font-family: Inter, Roboto, "Segoe UI", system-ui, -apple-system, sans-serif;
+                -webkit-font-smoothing: antialiased;
+              }
+          
+              body::before, body::after {
+                content: "";
+                position: fixed;
+                pointer-events: none;
+                border-radius: 50%;
+                filter: blur(1px);
+                opacity: .48;
+              }
+              body::before {
+                width: 280px; height: 280px; top: -170px; right: -120px;
+                border: 1px solid rgba(117, 240, 189, .12);
+                box-shadow: 0 0 0 28px rgba(117, 240, 189, .025), 0 0 0 58px rgba(117, 240, 189, .018);
+              }
+              body::after {
+                width: 220px; height: 220px; bottom: -155px; left: -120px;
+                border: 1px solid rgba(117, 240, 189, .10);
+                box-shadow: 0 0 0 25px rgba(117, 240, 189, .02), 0 0 0 52px rgba(117, 240, 189, .014);
+              }
+          
+              button { font: inherit; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+              button:focus-visible { outline: 2px solid var(--mint); outline-offset: 4px; }
+              .app {
+                position: relative;
+                z-index: 1;
+                width: min(100%, 430px);
+                text-align: center;
+                animation: rise-in .7s cubic-bezier(.2,.8,.2,1) both;
+              }
+              @keyframes rise-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+          
+              .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: clamp(42px, 8vh, 68px); }
+              .brand { display: flex; align-items: center; gap: 11px; text-align: left; }
+              .brand-mark {
+                width: 43px; height: 43px; display: grid; place-items: center;
+                border: 1px solid rgba(159, 255, 211, .48); border-radius: 15px;
+                background: linear-gradient(145deg, rgba(117,240,189,.24), rgba(31,130,91,.12));
+                box-shadow: inset 0 1px 0 rgba(255,255,255,.10), 0 8px 26px rgba(35,216,148,.12);
+              }
+              .brand-mark svg { width: 25px; height: 25px; }
+              .brand-name { font-size: 15px; line-height: 1; font-weight: 850; letter-spacing: 2.3px; }
+              .brand-caption { margin-top: 6px; color: #78978a; font-size: 8px; letter-spacing: 2.1px; font-weight: 700; }
+              .top-status {
+                display: inline-flex; align-items: center; gap: 7px; padding: 8px 11px;
+                border: 1px solid var(--line); border-radius: 999px;
+                background: rgba(18, 37, 31, .58); color: #a7bdb2;
+                font-size: 10px; font-weight: 700; letter-spacing: .45px;
+              }
+              .top-status-dot { width: 6px; height: 6px; border-radius: 50%; background: #e4b66e; box-shadow: 0 0 10px rgba(228,182,110,.45); }
+          
+              .hero { display: flex; flex-direction: column; align-items: center; }
+              .orb-wrap { position: relative; width: 214px; height: 214px; margin: 0 auto 28px; display: grid; place-items: center; }
+              .orb-ring, .orb-ring::before, .orb-ring::after { position: absolute; inset: 0; border-radius: 50%; }
+              .orb-ring { border: 1px solid rgba(117,240,189,.17); box-shadow: 0 0 0 12px rgba(117,240,189,.025), 0 0 0 27px rgba(117,240,189,.018); }
+              .orb-ring::before { content: ""; inset: 13px; border: 1px dashed rgba(117,240,189,.18); animation: rotate 34s linear infinite; }
+              .orb-ring::after { content: ""; inset: 27px; border: 1px solid rgba(117,240,189,.10); }
+              @keyframes rotate { to { transform: rotate(360deg); } }
+              .orb-core {
+                width: 148px; height: 148px; border-radius: 50%; display: grid; place-items: center;
+                background: radial-gradient(circle at 34% 24%, #235844 0%, #153b2d 43%, #10251f 76%, #0c1c18 100%);
+                border: 1px solid rgba(117,240,189,.32);
+                box-shadow: inset 0 4px 22px rgba(165,255,213,.10), inset 0 -18px 34px rgba(0,0,0,.24), 0 0 48px rgba(43,212,145,.13);
+                transition: border-color .35s, box-shadow .35s, transform .35s;
+              }
+              .orb-core svg { width: 66px; height: 66px; filter: drop-shadow(0 0 15px rgba(117,240,189,.34)); color: var(--mint); }
+              .orb-wrap.connected .orb-core {
+                border-color: rgba(117,240,189,.82);
+                box-shadow: inset 0 4px 22px rgba(165,255,213,.16), 0 0 0 10px rgba(117,240,189,.055), 0 0 70px rgba(43,212,145,.30);
+                transform: scale(1.025);
+              }
+              .orb-wrap.connected .orb-ring { border-color: rgba(117,240,189,.38); box-shadow: 0 0 0 12px rgba(117,240,189,.045), 0 0 0 27px rgba(117,240,189,.027); }
+              .orb-wrap.connected .orb-ring::before { border-color: rgba(117,240,189,.35); }
+          
+              .eyebrow { color: #7eaa96; font-size: 9px; font-weight: 800; letter-spacing: 2.5px; text-transform: uppercase; margin-bottom: 10px; }
+              .status { font-size: clamp(25px, 7vw, 30px); line-height: 1.15; font-weight: 800; letter-spacing: -.8px; }
+              .hint { max-width: 290px; min-height: 38px; margin: 10px auto 28px; color: var(--muted); font-size: 12px; line-height: 1.65; }
+          
+              .controls { display: grid; gap: 12px; width: 100%; }
+              .country-button, .start-button {
+                position: relative; width: 100%; min-height: 66px; display: flex; align-items: center;
+                border-radius: 19px; transition: transform .16s ease, border-color .2s, background .2s, box-shadow .2s;
+              }
+              .country-button:active, .start-button:active { transform: scale(.985); }
+              .country-button {
+                justify-content: flex-start; gap: 13px; padding: 0 18px; text-align: left;
+                color: var(--text); border: 1px solid rgba(155,215,184,.17);
+                background: linear-gradient(115deg, rgba(26,52,43,.90), rgba(16,35,30,.88));
+                box-shadow: inset 0 1px 0 rgba(255,255,255,.035), 0 10px 24px rgba(0,0,0,.10);
+              }
+              .country-button:active { border-color: rgba(117,240,189,.48); }
+              .country-icon { width: 39px; height: 39px; display: grid; place-items: center; border-radius: 13px; background: rgba(117,240,189,.09); font-size: 21px; flex: 0 0 auto; }
+              .country-copy { flex: 1; min-width: 0; }
+              .country-label { display: block; color: #7f9b8e; font-size: 9px; font-weight: 800; letter-spacing: 1.45px; margin-bottom: 5px; }
+              .country-value { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 750; }
+              .chevron { color: #80a996; font-size: 21px; font-weight: 300; margin-left: 5px; }
+              .start-button {
+                justify-content: center; gap: 10px; min-height: 64px; color: #062117;
+                background: linear-gradient(105deg, #9af4c9 0%, #59e6ad 48%, #2cc98f 100%);
+                box-shadow: 0 13px 30px rgba(38,205,141,.19), inset 0 1px 0 rgba(255,255,255,.55);
+                font-size: 15px; font-weight: 850; letter-spacing: .15px;
+              }
+              .start-button::after { content: ""; position: absolute; inset: 1px; border-radius: 18px; border: 1px solid rgba(255,255,255,.18); pointer-events: none; }
+              .start-button.stop { color: #2a0a11; background: linear-gradient(105deg, #ffb2b7, #f27b8b 54%, #e96479); box-shadow: 0 13px 30px rgba(230,88,111,.17), inset 0 1px 0 rgba(255,255,255,.5); }
+              .start-icon { width: 22px; height: 22px; display: grid; place-items: center; }
+              .start-icon svg { width: 20px; height: 20px; }
+              .country-button:disabled { opacity: .55; cursor: not-allowed; }
+              .footer { margin-top: 28px; display: flex; justify-content: center; align-items: center; gap: 7px; color: #668578; font-size: 9px; letter-spacing: 1.35px; font-weight: 750; }
+              .footer-line { height: 1px; width: 24px; background: linear-gradient(90deg, transparent, rgba(117,240,189,.32)); }
+              .footer-line:last-child { transform: rotate(180deg); }
+          
+              .sheet-backdrop {
+                position: fixed; inset: 0; z-index: 5; display: flex; align-items: flex-end; justify-content: center;
+                padding: 12px 12px calc(12px + var(--safe-bottom)); background: rgba(1,8,6,.68);
+                backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px);
+                opacity: 0; visibility: hidden; transition: opacity .22s, visibility .22s;
+              }
+              .sheet-backdrop.open { opacity: 1; visibility: visible; }
+              .sheet {
+                width: min(100%, 430px); max-height: min(78svh, 620px); overflow: auto;
+                padding: 12px 18px 20px; border: 1px solid rgba(150,220,184,.16); border-radius: 27px;
+                background: linear-gradient(155deg, #1a3028, #102019 75%); box-shadow: 0 22px 80px rgba(0,0,0,.56);
+                transform: translateY(18px); transition: transform .24s cubic-bezier(.2,.8,.2,1);
+              }
+              .sheet-backdrop.open .sheet { transform: translateY(0); }
+              .sheet-grip { width: 38px; height: 4px; border-radius: 99px; background: rgba(191,225,205,.24); margin: 0 auto 19px; }
+              .sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 15px; text-align: left; }
+              .sheet-title { font-size: 18px; font-weight: 850; letter-spacing: -.3px; }
+              .sheet-subtitle { margin-top: 4px; color: var(--muted); font-size: 11px; }
+              .close { width: 36px; height: 36px; border-radius: 12px; background: rgba(255,255,255,.06); color: #d7eee2; font-size: 21px; }
+              .country-list { display: grid; gap: 8px; }
+              .country-option {
+                width: 100%; display: flex; align-items: center; gap: 12px; padding: 13px 12px; border-radius: 15px;
+                color: var(--text); text-align: left; border: 1px solid rgba(155,215,184,.10);
+                background: rgba(255,255,255,.035); transition: .18s;
+              }
+              .country-option.selected { background: rgba(70,174,126,.13); border-color: rgba(117,240,189,.55); }
+              .country-option:active { transform: scale(.99); }
+              .country-option:disabled { opacity: .48; cursor: not-allowed; }
+              .flag { width: 35px; text-align: center; font-size: 24px; }
+              .country-name { flex: 1; font-size: 13px; font-weight: 750; }
+              .country-state { color: #86a697; font-size: 10px; }
+              .country-option.selected .country-state { color: var(--mint); }
+          
+              .toast {
+                position: fixed; z-index: 10; left: 18px; right: 18px; bottom: calc(18px + var(--safe-bottom));
+                max-width: 390px; margin: auto; padding: 13px 15px; border: 1px solid rgba(117,240,189,.24);
+                border-radius: 14px; background: #17362a; color: #effff6; font-size: 12px; line-height: 1.45;
+                box-shadow: 0 12px 35px #0009; opacity: 0; transform: translateY(12px); pointer-events: none; transition: .2s;
+              }
+              .toast.show { opacity: 1; transform: translateY(0); }
+              .toast.error { background: #40252b; border-color: #98505b; }
+          
+              @media (max-height: 690px) {
+                body { align-items: flex-start; }
+                .topbar { margin-bottom: 28px; }
+                .orb-wrap { width: 164px; height: 164px; margin-bottom: 19px; }
+                .orb-core { width: 116px; height: 116px; }
+                .orb-core svg { width: 54px; height: 54px; }
+                .hint { margin-bottom: 18px; }
+                .footer { margin-top: 18px; }
+              }
+              @media (prefers-reduced-motion: reduce) {
+                *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+              }
+            </style>
+          </head>
+          <body>
+            <main class="app">
+              <header class="topbar">
+                <div class="brand">
+                  <div class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" fill="none"><path d="M16 3.5 26 7v8.1c0 6.4-4.1 10.9-10 13.4C10.1 26 6 21.5 6 15.1V7l10-3.5Z" stroke="#9AF4C9" stroke-width="1.7"/><path d="m11.2 18.8 4.7-8.4 4.9 8.4M13.1 15.7h5.8" stroke="#D8FFEA" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </div>
+                  <div>
+                    <div class="brand-name">SIGMA VPN</div>
+                    <div class="brand-caption">PRIVATE CONNECTION</div>
+                  </div>
+                </div>
+                <div class="top-status"><span class="top-status-dot" id="topStatusDot"></span><span id="topStatusText">НЕ ПОДКЛЮЧЕНО</span></div>
+              </header>
+          
+              <section class="hero" aria-live="polite">
+                <div class="orb-wrap" id="orb">
+                  <div class="orb-ring"></div>
+                  <div class="orb-core">
+                    <svg viewBox="0 0 72 72" fill="none" aria-hidden="true">
+                      <path d="M36 8 57 16v16.5c0 13.2-8.5 22.7-21 29.5C23.5 55.2 15 45.7 15 32.5V16L36 8Z" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+                      <path d="M26 36.5 33 43l14-16" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                  </div>
+                </div>
+                <div class="eyebrow">ВАША ЦИФРОВАЯ ЗАЩИТА</div>
+                <div class="status" id="status">VPN выключен</div>
+                <p class="hint" id="hint">Выбери страну и нажми «Запустить»</p>
+              </section>
+          
+              <section class="controls" aria-label="Управление VPN">
+                <button class="country-button" id="countryButton" type="button" onclick="openCountries()">
+                  <span class="country-icon" id="selectedFlag">🌍</span>
+                  <span class="country-copy">
+                    <span class="country-label">ЛОКАЦИЯ СЕРВЕРА</span>
+                    <span class="country-value" id="selectedCountry">Выбрать страну</span>
+                  </span>
+                  <span class="chevron" aria-hidden="true">›</span>
+                </button>
+                <button class="start-button" id="startButton" type="button" onclick="toggleVpn()">
+                  <span class="start-icon" id="startIcon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none"><path d="M12 3v9m-6.4-5a8 8 0 1 0 12.8 0" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
+                  </span>
+                  <span id="startText">Запустить</span>
+                </button>
+              </section>
+          
+              <footer class="footer"><span class="footer-line"></span><span>ЗАЩИЩЁННОЕ СОЕДИНЕНИЕ</span><span class="footer-line"></span></footer>
+            </main>
+          
+            <div class="sheet-backdrop" id="countrySheet" role="dialog" aria-modal="true" aria-label="Выбор страны" onclick="backdropClose(event)">
+              <section class="sheet">
+                <div class="sheet-grip"></div>
+                <div class="sheet-head">
+                  <div><div class="sheet-title">Выбери страну</div><div class="sheet-subtitle">Выбери доступную локацию сервера</div></div>
+                  <button class="close" type="button" onclick="closeCountries()" aria-label="Закрыть">×</button>
+                </div>
+                <div class="country-list" id="countryList"></div>
+              </section>
+            </div>
+            <div class="toast" id="toast" role="status" aria-live="polite"></div>
+          
+            <script>
+              // Android bridge contract:
+              // getCountriesJson() -> [{code,name,flag,available}]
+              // selectCountry(code), connect(), disconnect(), getStatusJson()
+              // The native Android layer must start a real WireGuard tunnel.
+              const FALLBACK_COUNTRIES = [
+                {code:'NL',name:'Нидерланды',flag:'🇳🇱',available:false},
+                {code:'DE',name:'Германия',flag:'🇩🇪',available:false},
+                {code:'FR',name:'Франция',flag:'🇫🇷',available:false},
+                {code:'GB',name:'Великобритания',flag:'🇬🇧',available:false},
+                {code:'US',name:'США',flag:'🇺🇸',available:false},
+                {code:'PL',name:'Польша',flag:'🇵🇱',available:false},
+                {code:'CH',name:'Швейцария',flag:'🇨🇭',available:false}
+              ];
+              let countries = FALLBACK_COUNTRIES;
+              let selected = null;
+              let connected = false;
+              let toastTimer;
+              const $ = id => document.getElementById(id);
+          
+              function showToast(message, error=false) {
+                const el = $('toast');
+                el.textContent = message;
+                el.classList.toggle('error', error);
+                el.classList.add('show');
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+              }
+              function bridge() { return window.SigmaNative || null; }
+              function loadCountries() {
+                const native = bridge();
+                if (native && typeof native.getCountriesJson === 'function') {
+                  try {
+                    const parsed = JSON.parse(native.getCountriesJson() || '[]');
+                    if (Array.isArray(parsed) && parsed.length) countries = parsed;
+                  } catch (e) { showToast('Не удалось загрузить список стран.', true); }
+                }
+                renderCountries();
+              }
+              function renderCountries() {
+                const root = $('countryList');
+                root.replaceChildren();
+                countries.forEach(country => {
+                  const button = document.createElement('button');
+                  button.type = 'button';
+                  button.className = 'country-option' + (selected?.code === country.code ? ' selected' : '');
+                  const flag = document.createElement('span');
+                  flag.className = 'flag';
+                  flag.textContent = country.flag || '🌐';
+                  const name = document.createElement('span');
+                  name.className = 'country-name';
+                  name.textContent = country.name;
+                  const state = document.createElement('span');
+                  state.className = 'country-state';
+                  state.textContent = country.available === false ? 'Добавить конфиг' : (selected?.code === country.code ? 'Выбрана ✓' : 'Доступна');
+                  button.append(flag, name, state);
+                  button.addEventListener('click', () => chooseCountry(country));
+                  root.append(button);
+                });
+              }
+              function openCountries() {
+                if (connected) return;
+                loadCountries();
+                $('countrySheet').classList.add('open');
+              }
+              function closeCountries() { $('countrySheet').classList.remove('open'); }
+              function backdropClose(event) { if (event.target === $('countrySheet')) closeCountries(); }
+              function chooseCountry(country) {
+                if (connected) { showToast('Сначала останови VPN, чтобы сменить страну.', true); return; }
+                selected = country;
+                $('selectedFlag').textContent = country.flag || '🌐';
+                $('selectedCountry').textContent = country.name;
+                if (bridge() && typeof bridge().selectCountry === 'function') bridge().selectCountry(country.code);
+                renderCountries();
+                closeCountries();
+                $('hint').textContent = country.available === false
+                  ? 'Для этой страны добавь файл конфигурации WireGuard .conf.'
+                  : 'Локация выбрана. Можно запускать защищённое соединение.';
+              }
+              function renderStatus(status = {}) {
+                connected = !!status.connected;
+                if (status.country) {
+                  const found = countries.find(country => country.code === status.country);
+                  if (found) {
+                    selected = found;
+                    $('selectedFlag').textContent = found.flag || '🌐';
+                    $('selectedCountry').textContent = found.name;
+                  }
+                }
+                $('orb').classList.toggle('connected', connected);
+                $('status').textContent = connected ? 'VPN включён' : 'VPN выключен';
+                $('topStatusText').textContent = connected ? 'ЗАЩИЩЕНО' : 'НЕ ПОДКЛЮЧЕНО';
+                $('topStatusDot').style.background = connected ? '#75f0bd' : '#e4b66e';
+                $('topStatusDot').style.boxShadow = connected ? '0 0 10px rgba(117,240,189,.65)' : '0 0 10px rgba(228,182,110,.45)';
+                $('hint').textContent = connected
+                  ? 'VPN-туннель включён'
+                  : (selected ? (selected.available === false ? 'Сервер для выбранной страны ещё не настроен.' : 'Локация выбрана. Можно запускать VPN.') : 'Выбери страну и нажми «Запустить»');
+                $('startText').textContent = connected ? 'Остановить VPN' : 'Запустить';
+                $('startIcon').innerHTML = connected
+                  ? '<svg viewBox="0 0 24 24" fill="none"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>'
+                  : '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3v9m-6.4-5a8 8 0 1 0 12.8 0" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>';
+                $('startButton').classList.toggle('stop', connected);
+                $('countryButton').disabled = connected;
+              }
+              function toggleVpn() {
+                const native = bridge();
+                if (!native) { showToast('Для подключения нужен Android-модуль внутри APK.', true); return; }
+                if (connected) {
+                  if (typeof native.disconnect === 'function') native.disconnect();
+                  else showToast('В Android-модуле не реализовано отключение VPN.', true);
+                  return;
+                }
+                if (!selected) { showToast('Сначала выбери страну.', true); return; }
+                if (selected.available === false) { showToast('Для этой страны пока не настроен VPN-сервер.', true); return; }
+                if (typeof native.connect !== 'function') { showToast('В Android-модуле ещё не подключён WireGuard.', true); return; }
+                showToast('Запрашивается разрешение Android на VPN…');
+                native.connect();
+              }
+              window.SigmaApp = {
+                onCountries(list) { if (Array.isArray(list)) { countries = list; if (selected) selected = countries.find(c => c.code === selected.code) || selected; renderCountries(); } },
+                onCountrySelected(code) {
+                  selected = countries.find(c => c.code === code) || selected;
+                  if (selected) {
+                    selected.available = true;
+                    $('selectedFlag').textContent = selected.flag || '🌐';
+                    $('selectedCountry').textContent = selected.name;
+                  }
+                },
+                onStatus(status) { renderStatus(status || {}); },
+                onError(message) { showToast(String(message), true); }
+              };
+              window.addEventListener('keydown', event => { if (event.key === 'Escape') closeCountries(); });
+              window.addEventListener('load', () => {
+                loadCountries();
+                const native = bridge();
+                if (native && typeof native.getStatusJson === 'function') {
+                  try { renderStatus(JSON.parse(native.getStatusJson() || '{}')); } catch (e) { /* Native status not ready yet. */ }
+                }
+              });
+            </script>
+          </body>
+          </html>
+          SIGMA_FILE_09_END
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Build debug APK
+        run: gradle --no-daemon clean assembleDebug --stacktrace
+
+      - name: Prepare downloadable APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          cp app/build/outputs/apk/debug/app-debug.apk artifacts/SigmaVPN-Android.apk
+          test -s artifacts/SigmaVPN-Android.apk
+          ls -lh artifacts/SigmaVPN-Android.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SigmaVPN-Android-APK
+          path: artifacts/SigmaVPN-Android.apk
+          if-no-files-found: error
+          retention-days: 14
