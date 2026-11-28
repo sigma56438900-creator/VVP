@@ -14,7 +14,7 @@ jobs:
   build:
     name: Build Sigma VPN for Android
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -26,11 +26,17 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # Исправление ошибки: не устанавливаем удалённый пакет tools
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android SDK 36
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        run: |
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -43,12 +49,13 @@ jobs:
           set -euo pipefail
 
           if [ ! -f index.html ]; then
-            echo "ERROR: index.html was not found in the repository root."
+            echo "ERROR: index.html not found!"
             exit 1
           fi
 
           mkdir -p app/src/main/java/com/sigma/vpn
           mkdir -p app/src/main/assets
+
           cp index.html app/src/main/assets/index.html
 
           cat > settings.gradle <<'GRADLE'
@@ -59,6 +66,7 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -66,6 +74,7 @@ jobs:
                   mavenCentral()
               }
           }
+
           rootProject.name = 'SigmaVPN'
           include ':app'
           GRADLE
@@ -115,6 +124,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'MANIFEST'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <uses-permission android:name="android.permission.INTERNET" />
 
               <application
@@ -128,10 +138,12 @@ jobs:
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|keyboardHidden"
                       android:exported="true">
+
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
+
                   </activity>
               </application>
           </manifest>
@@ -169,15 +181,25 @@ jobs:
           import java.util.concurrent.Executors;
 
           public class MainActivity extends Activity {
+
               private static final int PICK_CONFIG = 4101;
               private static final int VPN_PERMISSION = 4102;
 
-              private static volatile WeakReference<MainActivity> currentActivity = new WeakReference<>(null);
+              private static volatile WeakReference<MainActivity> currentActivity =
+                      new WeakReference<>(null);
+
               private static volatile GoBackend backend;
               private static volatile boolean connected = false;
-              private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
+
+              private static final ExecutorService WORKER =
+                      Executors.newSingleThreadExecutor();
+
+              private WebView webView;
+              private String selectedCountry = "";
+              private String pendingCountry = "";
 
               private static final Tunnel SIGMA_TUNNEL = new Tunnel() {
+
                   @Override
                   public String getName() {
                       return "sigma";
@@ -190,40 +212,46 @@ jobs:
                   }
               };
 
-              private WebView webView;
-              private String selectedCountry = "";
-              private String pendingCountry = "";
-
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+
                   getWindow().setStatusBarColor(Color.rgb(7, 17, 15));
                   getWindow().setNavigationBarColor(Color.rgb(7, 17, 15));
 
                   currentActivity = new WeakReference<>(this);
-                  selectedCountry = getSharedPreferences("sigma_vpn", MODE_PRIVATE)
-                          .getString("selected_country", "");
+
+                  selectedCountry = getSharedPreferences(
+                          "sigma_vpn", MODE_PRIVATE
+                  ).getString("selected_country", "");
 
                   webView = new WebView(this);
+
                   WebSettings settings = webView.getSettings();
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
                   settings.setAllowFileAccess(true);
                   settings.setAllowContentAccess(true);
-                  settings.setJavaScriptCanOpenWindowsAutomatically(false);
+
                   webView.setBackgroundColor(Color.rgb(7, 17, 15));
-                  webView.addJavascriptInterface(new SigmaNative(), "SigmaNative");
+
+                  webView.addJavascriptInterface(
+                          new SigmaNative(), "SigmaNative"
+                  );
+
                   webView.setWebViewClient(new WebViewClient() {
                       @Override
                       public void onPageFinished(WebView view, String url) {
                           pushInitialState();
                       }
                   });
+
                   setContentView(webView);
                   webView.loadUrl("file:///android_asset/index.html");
               }
 
               private final class SigmaNative {
+
                   @JavascriptInterface
                   public String getCountriesJson() {
                       return countriesJson();
@@ -251,18 +279,27 @@ jobs:
               }
 
               private boolean isValidCountry(String code) {
-                  return "NL".equals(code) || "DE".equals(code) || "FR".equals(code)
-                          || "GB".equals(code) || "US".equals(code) || "PL".equals(code)
+                  return "NL".equals(code)
+                          || "DE".equals(code)
+                          || "FR".equals(code)
+                          || "GB".equals(code)
+                          || "US".equals(code)
+                          || "PL".equals(code)
                           || "CH".equals(code);
               }
 
               private File configFile(String code) {
                   File folder = new File(getFilesDir(), "wireguard");
-                  if (!folder.exists()) folder.mkdirs();
+
+                  if (!folder.exists()) {
+                      folder.mkdirs();
+                  }
+
                   return new File(folder, code + ".conf");
               }
 
               private String countriesJson() {
+
                   String[][] data = {
                           {"NL", "Нидерланды", "🇳🇱"},
                           {"DE", "Германия", "🇩🇪"},
@@ -272,29 +309,43 @@ jobs:
                           {"PL", "Польша", "🇵🇱"},
                           {"CH", "Швейцария", "🇨🇭"}
                   };
+
                   JSONArray array = new JSONArray();
+
                   try {
                       for (String[] item : data) {
+
                           JSONObject country = new JSONObject();
+
                           country.put("code", item[0]);
                           country.put("name", item[1]);
                           country.put("flag", item[2]);
-                          country.put("available", configFile(item[0]).isFile());
+                          country.put(
+                                  "available",
+                                  configFile(item[0]).isFile()
+                          );
+
                           array.put(country);
                       }
                   } catch (Exception ignored) {
                   }
+
                   return array.toString();
               }
 
               private void handleCountrySelection(String code) {
+
                   if (!isValidCountry(code)) {
                       showWebMessage("Неизвестная страна.", true);
                       return;
                   }
+
                   selectedCountry = code;
-                  getSharedPreferences("sigma_vpn", MODE_PRIVATE).edit()
-                          .putString("selected_country", code).apply();
+
+                  getSharedPreferences("sigma_vpn", MODE_PRIVATE)
+                          .edit()
+                          .putString("selected_country", code)
+                          .apply();
 
                   if (configFile(code).isFile()) {
                       pushCountryState();
@@ -302,204 +353,378 @@ jobs:
                   }
 
                   pendingCountry = code;
-                  Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+
+                  Intent picker = new Intent(
+                          Intent.ACTION_OPEN_DOCUMENT
+                  );
+
                   picker.addCategory(Intent.CATEGORY_OPENABLE);
                   picker.setType("*/*");
-                  picker.putExtra(Intent.EXTRA_TITLE, "Выбери WireGuard .conf");
+                  picker.putExtra(
+                          Intent.EXTRA_TITLE,
+                          "Выбери WireGuard .conf"
+                  );
+
                   try {
                       startActivityForResult(picker, PICK_CONFIG);
                   } catch (Exception e) {
-                      showWebMessage("Не удалось открыть выбор файла.", true);
+                      showWebMessage(
+                              "Не удалось открыть выбор файла.", true
+                      );
                   }
               }
 
               @Override
-              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-                  super.onActivityResult(requestCode, resultCode, data);
+              protected void onActivityResult(
+                      int requestCode,
+                      int resultCode,
+                      Intent data
+              ) {
+                  super.onActivityResult(
+                          requestCode, resultCode, data
+                  );
 
                   if (requestCode == PICK_CONFIG) {
-                      if (resultCode != RESULT_OK || data == null || data.getData() == null) {
-                          showWebMessage("Импорт конфигурации отменён. Можно выбрать страну ещё раз.", true);
+
+                      if (resultCode != RESULT_OK
+                              || data == null
+                              || data.getData() == null) {
+
+                          showWebMessage(
+                                  "Импорт конфигурации отменён.", true
+                          );
                           return;
                       }
+
                       importConfig(data.getData());
                       return;
                   }
 
                   if (requestCode == VPN_PERMISSION) {
+
                       if (resultCode == RESULT_OK) {
                           startTunnel();
                       } else {
-                          showWebMessage("Разрешение Android на VPN не выдано.", true);
+                          showWebMessage(
+                                  "Разрешение Android на VPN не выдано.",
+                                  true
+                          );
                       }
                   }
               }
 
               private void importConfig(android.net.Uri uri) {
-                  try (InputStream input = getContentResolver().openInputStream(uri)) {
-                      if (input == null) throw new IOException("Файл не удалось открыть");
+
+                  try (InputStream input =
+                               getContentResolver().openInputStream(uri)) {
+
+                      if (input == null) {
+                          throw new IOException("Cannot open file");
+                      }
+
                       byte[] bytes = readLimited(input);
+
                       Config.parse(new ByteArrayInputStream(bytes));
 
                       File destination = configFile(pendingCountry);
-                      try (FileOutputStream output = new FileOutputStream(destination)) {
+
+                      try (FileOutputStream output =
+                                   new FileOutputStream(destination)) {
+
                           output.write(bytes);
                           output.flush();
                       }
 
                       selectedCountry = pendingCountry;
-                      getSharedPreferences("sigma_vpn", MODE_PRIVATE).edit()
-                              .putString("selected_country", selectedCountry).apply();
+
+                      getSharedPreferences("sigma_vpn", MODE_PRIVATE)
+                              .edit()
+                              .putString("selected_country", selectedCountry)
+                              .apply();
+
                       pushCountryState();
-                      showWebMessage("Конфигурация WireGuard импортирована.", false);
+
+                      showWebMessage(
+                              "Конфигурация WireGuard импортирована.",
+                              false
+                      );
+
                   } catch (Exception e) {
-                      showWebMessage("Файл не похож на корректную конфигурацию WireGuard .conf.", true);
+
+                      showWebMessage(
+                              "Неверная конфигурация WireGuard .conf.",
+                              true
+                      );
                   }
               }
 
-              private byte[] readLimited(InputStream input) throws IOException {
-                  ByteArrayOutputStream output = new ByteArrayOutputStream();
+              private byte[] readLimited(InputStream input)
+                      throws IOException {
+
+                  ByteArrayOutputStream output =
+                          new ByteArrayOutputStream();
+
                   byte[] buffer = new byte[8192];
                   int total = 0;
                   int count;
+
                   while ((count = input.read(buffer)) != -1) {
+
                       total += count;
-                      if (total > 1024 * 1024) throw new IOException("Файл слишком большой");
+
+                      if (total > 1024 * 1024) {
+                          throw new IOException("File too large");
+                      }
+
                       output.write(buffer, 0, count);
                   }
+
                   return output.toByteArray();
               }
 
               private void requestVpnPermission() {
+
                   if (!isValidCountry(selectedCountry)) {
                       showWebMessage("Сначала выбери страну.", true);
                       return;
                   }
+
                   if (!configFile(selectedCountry).isFile()) {
-                      showWebMessage("Сначала импортируй .conf для выбранной страны.", true);
+                      showWebMessage(
+                              "Сначала импортируй файл .conf.",
+                              true
+                      );
                       return;
                   }
 
                   Intent permissionIntent = VpnService.prepare(this);
+
                   if (permissionIntent != null) {
+
                       try {
-                          startActivityForResult(permissionIntent, VPN_PERMISSION);
+                          startActivityForResult(
+                                  permissionIntent, VPN_PERMISSION
+                          );
                       } catch (Exception e) {
-                          showWebMessage("Не удалось запросить разрешение VPN.", true);
+                          showWebMessage(
+                                  "Не удалось запросить разрешение VPN.",
+                                  true
+                          );
                       }
+
                   } else {
                       startTunnel();
                   }
               }
 
               private GoBackend getBackend() {
+
                   GoBackend value = backend;
+
                   if (value == null) {
                       synchronized (MainActivity.class) {
+
                           value = backend;
+
                           if (value == null) {
-                              value = new GoBackend(getApplicationContext());
+                              value = new GoBackend(
+                                      getApplicationContext()
+                              );
                               backend = value;
                           }
                       }
                   }
+
                   return value;
               }
 
               private void startTunnel() {
+
                   final File file = configFile(selectedCountry);
-                  showWebMessage("Запускается защищённое соединение…", false);
+
+                  showWebMessage(
+                          "Запускается защищённое соединение…",
+                          false
+                  );
+
                   WORKER.execute(() -> {
-                      try (FileInputStream input = new FileInputStream(file)) {
+
+                      try (FileInputStream input =
+                                   new FileInputStream(file)) {
+
                           Config config = Config.parse(input);
+
                           GoBackend activeBackend = getBackend();
-                          activeBackend.setState(SIGMA_TUNNEL, Tunnel.State.UP, config);
-                          connected = activeBackend.getState(SIGMA_TUNNEL) == Tunnel.State.UP;
+
+                          activeBackend.setState(
+                                  SIGMA_TUNNEL,
+                                  Tunnel.State.UP,
+                                  config
+                          );
+
+                          connected =
+                                  activeBackend.getState(SIGMA_TUNNEL)
+                                          == Tunnel.State.UP;
+
                           dispatchStatus();
-                          dispatchMessage("Sigma VPN подключён.", false);
+
+                          dispatchMessage(
+                                  "Sigma VPN подключён.", false
+                          );
+
                       } catch (Exception e) {
+
                           connected = false;
                           dispatchStatus();
-                          dispatchMessage("Не удалось подключиться. Проверь конфигурацию и доступность сервера.", true);
+
+                          dispatchMessage(
+                                  "Не удалось подключиться. Проверь конфигурацию и сервер.",
+                                  true
+                          );
                       }
                   });
               }
 
               private void stopTunnel() {
+
                   if (!connected || backend == null) {
                       showWebMessage("VPN уже выключен.", false);
                       return;
                   }
+
                   showWebMessage("Отключение VPN…", false);
+
                   WORKER.execute(() -> {
+
                       try {
-                          backend.setState(SIGMA_TUNNEL, Tunnel.State.DOWN, null);
+
+                          backend.setState(
+                                  SIGMA_TUNNEL,
+                                  Tunnel.State.DOWN,
+                                  null
+                          );
+
                           connected = false;
                           dispatchStatus();
-                          dispatchMessage("VPN отключён.", false);
+
+                          dispatchMessage(
+                                  "VPN отключён.", false
+                          );
+
                       } catch (Exception e) {
-                          dispatchMessage("Не удалось корректно отключить VPN.", true);
+
+                          dispatchMessage(
+                                  "Не удалось отключить VPN.", true
+                          );
                       }
                   });
               }
 
               private void pushInitialState() {
+
                   if (webView == null) return;
-                  String js = "window.SigmaApp&&window.SigmaApp.onCountries(" + countriesJson() + ");";
+
+                  String js =
+                          "window.SigmaApp&&window.SigmaApp.onCountries("
+                                  + countriesJson() + ");";
+
                   if (!selectedCountry.isEmpty()) {
-                      js += "window.SigmaApp&&window.SigmaApp.onCountrySelected(" + JSONObject.quote(selectedCountry) + ");";
+                      js +=
+                              "window.SigmaApp&&window.SigmaApp.onCountrySelected("
+                                      + JSONObject.quote(selectedCountry)
+                                      + ");";
                   }
-                  js += "window.SigmaApp&&window.SigmaApp.onStatus({connected:" + connected + "});";
+
+                  js +=
+                          "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
+                                  + connected + "});";
+
                   webView.evaluateJavascript(js, null);
               }
 
               private void pushCountryState() {
+
                   if (webView == null) return;
-                  String js = "window.SigmaApp&&window.SigmaApp.onCountries(" + countriesJson() + ");"
-                          + "window.SigmaApp&&window.SigmaApp.onCountrySelected(" + JSONObject.quote(selectedCountry) + ");"
-                          + "window.SigmaApp&&window.SigmaApp.onStatus({connected:" + connected + "});";
+
+                  String js =
+                          "window.SigmaApp&&window.SigmaApp.onCountries("
+                                  + countriesJson() + ");"
+                                  + "window.SigmaApp&&window.SigmaApp.onCountrySelected("
+                                  + JSONObject.quote(selectedCountry) + ");"
+                                  + "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
+                                  + connected + "});";
+
                   webView.evaluateJavascript(js, null);
               }
 
-              private void showWebMessage(String message, boolean error) {
+              private void showWebMessage(
+                      String message,
+                      boolean error
+              ) {
+
                   if (webView == null) return;
-                  String js = "window.showToast&&window.showToast(" + JSONObject.quote(message) + "," + error + ");";
+
+                  String js =
+                          "window.showToast&&window.showToast("
+                                  + JSONObject.quote(message)
+                                  + "," + error + ");";
+
                   webView.evaluateJavascript(js, null);
               }
 
               private static void dispatchStatus() {
+
                   MainActivity activity = currentActivity.get();
+
                   if (activity != null) {
+
                       activity.runOnUiThread(() -> {
+
                           if (activity.webView != null) {
+
                               activity.webView.evaluateJavascript(
-                                      "window.SigmaApp&&window.SigmaApp.onStatus({connected:" + connected + "});", null);
+                                      "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
+                                              + connected + "});",
+                                      null
+                              );
                           }
                       });
                   }
               }
 
-              private static void dispatchMessage(String message, boolean error) {
+              private static void dispatchMessage(
+                      String message,
+                      boolean error
+              ) {
+
                   MainActivity activity = currentActivity.get();
+
                   if (activity != null) {
-                      activity.runOnUiThread(() -> activity.showWebMessage(message, error));
+                      activity.runOnUiThread(
+                              () -> activity.showWebMessage(message, error)
+                      );
                   }
               }
 
               @Override
               protected void onDestroy() {
-                  if (currentActivity.get() == this) currentActivity.clear();
+
+                  if (currentActivity.get() == this) {
+                      currentActivity.clear();
+                  }
+
                   if (webView != null) {
                       webView.removeJavascriptInterface("SigmaNative");
                       webView.destroy();
                       webView = null;
                   }
+
                   super.onDestroy();
               }
           }
           JAVA
 
-      - name: Build debug APK
+      - name: Build Android APK
         run: gradle --no-daemon --stacktrace assembleDebug
 
       - name: Upload APK
