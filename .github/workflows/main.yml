@@ -740,7 +740,6 @@ jobs:
           from PIL import Image, ImageDraw
           from pathlib import Path
 
-          # Prefer Icon.png; fall back to the existing icon.png.
           source = Path("Icon.png")
 
           if not source.is_file():
@@ -780,7 +779,6 @@ jobs:
               round_icon.putalpha(mask)
               round_icon.save(folder / "ic_launcher_round.png")
 
-          # Adaptive icon foreground
           folder = Path("app/src/main/res/drawable-nodpi")
           folder.mkdir(parents=True, exist_ok=True)
 
@@ -803,7 +801,6 @@ jobs:
           foreground.alpha_composite(artwork, position)
           foreground.save(folder / "ic_launcher_foreground.png")
 
-          # Adaptive icon XML
           folder = Path("app/src/main/res/mipmap-anydpi-v26")
           folder.mkdir(parents=True, exist_ok=True)
 
@@ -832,7 +829,6 @@ jobs:
           )
 
           print("Sigma VPN icons generated successfully!")
-
           PY
 
       - name: Build Android APK
