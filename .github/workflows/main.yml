@@ -6,6 +6,7 @@ on:
     paths:
       - 'index.html'
       - 'Icon.png'
+      - 'icon.png'
       - '.github/workflows/main.yml'
 
 permissions:
@@ -739,13 +740,18 @@ jobs:
           from PIL import Image, ImageDraw
           from pathlib import Path
 
+          # Prefer Icon.png; fall back to the existing icon.png.
           source = Path("Icon.png")
 
-          if not source.exists():
+          if not source.is_file():
+              source = Path("icon.png")
+
+          if not source.is_file():
               raise FileNotFoundError(
-                  "Upload Icon.png to the repository root first"
+                  "Upload Icon.png or icon.png to the repository root."
               )
 
+          print(f"Using launcher image: {source}")
           image = Image.open(source).convert("RGBA")
 
           sizes = {
