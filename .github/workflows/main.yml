@@ -113,8 +113,8 @@ jobs:
                   applicationId 'com.sigma.vpn'
                   minSdk 24
                   targetSdk 35
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
               }
 
               compileOptions {
@@ -136,6 +136,13 @@ jobs:
 
               <uses-permission android:name="android.permission.INTERNET" />
 
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
               <application
                   android:allowBackup="false"
                   android:icon="@mipmap/ic_launcher"
@@ -149,12 +156,10 @@ jobs:
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|keyboardHidden"
                       android:exported="true">
-
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
-
                   </activity>
               </application>
           </manifest>
@@ -164,10 +169,22 @@ jobs:
           package com.sigma.vpn;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
           import android.graphics.Color;
+          import android.graphics.drawable.Drawable;
           import android.net.VpnService;
           import android.os.Bundle;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.ArrayAdapter;
+          import android.widget.CheckedTextView;
+          import android.widget.LinearLayout;
+          import android.widget.ListView;
+          import android.widget.TextView;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
@@ -176,6 +193,7 @@ jobs:
           import com.wireguard.android.backend.GoBackend;
           import com.wireguard.android.backend.Tunnel;
           import com.wireguard.config.Config;
+          import com.wireguard.config.Interface;
 
           import org.json.JSONArray;
           import org.json.JSONObject;
@@ -188,6 +206,14 @@ jobs:
           import java.io.InputStream;
           import java.io.IOException;
           import java.lang.ref.WeakReference;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.Set;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
 
@@ -195,6 +221,10 @@ jobs:
 
               private static final int PICK_CONFIG = 4101;
               private static final int VPN_PERMISSION = 4102;
+
+              private static final String PREFS = "sigma_vpn";
+              private static final String PREF_APP_MODE = "app_mode";
+              private static final String PREF_APP_PACKAGES = "app_packages";
 
               private static volatile WeakReference<MainActivity> currentActivity =
                       new WeakReference<>(null);
@@ -209,8 +239,24 @@ jobs:
               private String selectedCountry = "";
               private String pendingCountry = "";
 
-              private static final Tunnel SIGMA_TUNNEL = new Tunnel() {
+              // all = every app uses VPN; include = only checked apps use VPN;
+              // exclude = checked apps bypass VPN.
+              private String appMode = "all";
+              private Set<String> selectedPackages = new HashSet<>();
 
+              private static final class LaunchableApp {
+                  final String packageName;
+                  final String label;
+                  final Drawable icon;
+
+                  LaunchableApp(String packageName, String label, Drawable icon) {
+                      this.packageName = packageName;
+                      this.label = label;
+                      this.icon = icon;
+                  }
+              }
+
+              private static final Tunnel SIGMA_TUNNEL = new Tunnel() {
                   @Override
                   public String getName() {
                       return "sigma";
@@ -232,28 +278,32 @@ jobs:
 
                   currentActivity = new WeakReference<>(this);
 
-                  selectedCountry = getSharedPreferences(
-                          "sigma_vpn", MODE_PRIVATE
-                  ).getString("selected_country", "");
+                  SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  selectedCountry = preferences.getString("selected_country", "");
+                  appMode = preferences.getString(PREF_APP_MODE, "all");
+                  Set<String> savedPackages = preferences.getStringSet(
+                          PREF_APP_PACKAGES, Collections.emptySet()
+                  );
+                  selectedPackages = new HashSet<>(savedPackages);
 
                   webView = new WebView(this);
-
                   WebSettings settings = webView.getSettings();
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
                   settings.setAllowFileAccess(true);
                   settings.setAllowContentAccess(true);
+                  settings.setSupportZoom(false);
+                  settings.setBuiltInZoomControls(false);
+                  settings.setDisplayZoomControls(false);
 
                   webView.setBackgroundColor(Color.rgb(7, 17, 15));
-
-                  webView.addJavascriptInterface(
-                          new SigmaNative(), "SigmaNative"
-                  );
+                  webView.addJavascriptInterface(new SigmaNative(), "SigmaNative");
 
                   webView.setWebViewClient(new WebViewClient() {
                       @Override
                       public void onPageFinished(WebView view, String url) {
                           pushInitialState();
+                          installAppsButton();
                       }
                   });
 
@@ -262,7 +312,6 @@ jobs:
               }
 
               private final class SigmaNative {
-
                   @JavascriptInterface
                   public String getCountriesJson() {
                       return countriesJson();
@@ -287,6 +336,11 @@ jobs:
                   public void disconnect() {
                       runOnUiThread(() -> stopTunnel());
                   }
+
+                  @JavascriptInterface
+                  public void openApps() {
+                      runOnUiThread(() -> showAppModeDialog());
+                  }
               }
 
               private boolean isValidCountry(String code) {
@@ -301,16 +355,13 @@ jobs:
 
               private File configFile(String code) {
                   File folder = new File(getFilesDir(), "wireguard");
-
-                  if (!folder.exists()) {
-                      folder.mkdirs();
+                  if (!folder.exists() && !folder.mkdirs()) {
+                      return new File(folder, code + ".conf");
                   }
-
                   return new File(folder, code + ".conf");
               }
 
               private String countriesJson() {
-
                   String[][] data = {
                           {"NL", "Нидерланды", "🇳🇱"},
                           {"DE", "Германия", "🇩🇪"},
@@ -322,38 +373,28 @@ jobs:
                   };
 
                   JSONArray array = new JSONArray();
-
                   try {
                       for (String[] item : data) {
-
                           JSONObject country = new JSONObject();
-
                           country.put("code", item[0]);
                           country.put("name", item[1]);
                           country.put("flag", item[2]);
-                          country.put(
-                                  "available",
-                                  configFile(item[0]).isFile()
-                          );
-
+                          country.put("available", configFile(item[0]).isFile());
                           array.put(country);
                       }
                   } catch (Exception ignored) {
                   }
-
                   return array.toString();
               }
 
               private void handleCountrySelection(String code) {
-
                   if (!isValidCountry(code)) {
                       showWebMessage("Неизвестная страна.", true);
                       return;
                   }
 
                   selectedCountry = code;
-
-                  getSharedPreferences("sigma_vpn", MODE_PRIVATE)
+                  getSharedPreferences(PREFS, MODE_PRIVATE)
                           .edit()
                           .putString("selected_country", code)
                           .apply();
@@ -364,334 +405,493 @@ jobs:
                   }
 
                   pendingCountry = code;
-
-                  Intent picker = new Intent(
-                          Intent.ACTION_OPEN_DOCUMENT
-                  );
-
+                  Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                   picker.addCategory(Intent.CATEGORY_OPENABLE);
                   picker.setType("*/*");
-                  picker.putExtra(
-                          Intent.EXTRA_TITLE,
-                          "Выбери WireGuard .conf"
-                  );
+                  picker.putExtra(Intent.EXTRA_TITLE, "Выбери WireGuard .conf");
 
                   try {
                       startActivityForResult(picker, PICK_CONFIG);
                   } catch (Exception e) {
-                      showWebMessage(
-                              "Не удалось открыть выбор файла.", true
-                      );
+                      showWebMessage("Не удалось открыть выбор файла.", true);
                   }
               }
 
               @Override
-              protected void onActivityResult(
-                      int requestCode,
-                      int resultCode,
-                      Intent data
-              ) {
-                  super.onActivityResult(
-                          requestCode, resultCode, data
-                  );
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  super.onActivityResult(requestCode, resultCode, data);
 
                   if (requestCode == PICK_CONFIG) {
-
-                      if (resultCode != RESULT_OK
-                              || data == null
-                              || data.getData() == null) {
-
-                          showWebMessage(
-                                  "Импорт конфигурации отменён.", true
-                          );
+                      if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                          showWebMessage("Импорт конфигурации отменён.", true);
                           return;
                       }
-
                       importConfig(data.getData());
                       return;
                   }
 
                   if (requestCode == VPN_PERMISSION) {
-
                       if (resultCode == RESULT_OK) {
                           startTunnel();
                       } else {
-                          showWebMessage(
-                                  "Разрешение Android на VPN не выдано.",
-                                  true
-                          );
+                          showWebMessage("Разрешение Android на VPN не выдано.", true);
                       }
                   }
               }
 
               private void importConfig(android.net.Uri uri) {
-
-                  try (InputStream input =
-                               getContentResolver().openInputStream(uri)) {
-
+                  try (InputStream input = getContentResolver().openInputStream(uri)) {
                       if (input == null) {
                           throw new IOException("Cannot open file");
                       }
 
                       byte[] bytes = readLimited(input);
-
                       Config.parse(new ByteArrayInputStream(bytes));
 
                       File destination = configFile(pendingCountry);
-
-                      try (FileOutputStream output =
-                                   new FileOutputStream(destination)) {
-
+                      try (FileOutputStream output = new FileOutputStream(destination)) {
                           output.write(bytes);
                           output.flush();
                       }
 
                       selectedCountry = pendingCountry;
-
-                      getSharedPreferences("sigma_vpn", MODE_PRIVATE)
+                      getSharedPreferences(PREFS, MODE_PRIVATE)
                               .edit()
                               .putString("selected_country", selectedCountry)
                               .apply();
 
                       pushCountryState();
-
-                      showWebMessage(
-                              "Конфигурация WireGuard импортирована.",
-                              false
-                      );
-
+                      showWebMessage("Конфигурация WireGuard импортирована.", false);
                   } catch (Exception e) {
-
-                      showWebMessage(
-                              "Неверная конфигурация WireGuard .conf.",
-                              true
-                      );
+                      showWebMessage("Неверная конфигурация WireGuard .conf.", true);
                   }
               }
 
-              private byte[] readLimited(InputStream input)
-                      throws IOException {
-
-                  ByteArrayOutputStream output =
-                          new ByteArrayOutputStream();
-
+              private byte[] readLimited(InputStream input) throws IOException {
+                  ByteArrayOutputStream output = new ByteArrayOutputStream();
                   byte[] buffer = new byte[8192];
                   int total = 0;
                   int count;
 
                   while ((count = input.read(buffer)) != -1) {
-
                       total += count;
-
                       if (total > 1024 * 1024) {
                           throw new IOException("File too large");
                       }
-
                       output.write(buffer, 0, count);
                   }
-
                   return output.toByteArray();
               }
 
-              private void requestVpnPermission() {
+              // Adds the app-selection control to the existing WebView screen.
+              // The original index.html file is copied unchanged into the APK.
+              private void installAppsButton() {
+                  if (webView == null) return;
 
+                  String label = JSONObject.quote("Приложения для VPN · " + appSummary());
+                  String script = "(function(){"
+                          + "var root=document.querySelector('.controls');if(!root)return;"
+                          + "var b=document.getElementById('sigmaAppsButton');"
+                          + "if(!b){b=document.createElement('button');"
+                          + "b.id='sigmaAppsButton';b.type='button';"
+                          + "b.style.cssText='width:100%;min-height:58px;display:flex;align-items:center;justify-content:center;padding:0 18px;border-radius:19px;color:#d8ffea;border:1px solid rgba(117,240,189,.30);background:linear-gradient(115deg,rgba(26,52,43,.96),rgba(16,35,30,.96));font-size:13px;font-weight:800;letter-spacing:.2px;';"
+                          + "b.addEventListener('click',function(){if(window.SigmaNative&&window.SigmaNative.openApps){window.SigmaNative.openApps();}});"
+                          + "root.appendChild(b);}"
+                          + "b.textContent=" + label + ";"
+                          + "})();";
+                  webView.evaluateJavascript(script, null);
+              }
+
+              private void updateAppsButton() {
+                  if (webView == null) return;
+                  String label = JSONObject.quote("Приложения для VPN · " + appSummary());
+                  String script = "(function(){var b=document.getElementById('sigmaAppsButton');"
+                          + "if(b)b.textContent=" + label + ";})();";
+                  webView.evaluateJavascript(script, null);
+              }
+
+              private String appSummary() {
+                  if ("include".equals(appMode)) {
+                      return "только " + selectedPackages.size();
+                  }
+                  if ("exclude".equals(appMode)) {
+                      return "кроме " + selectedPackages.size();
+                  }
+                  return "все приложения";
+              }
+
+              private void showAppModeDialog() {
+                  String[] options = {
+                          "Все приложения через VPN",
+                          "Только выбранные приложения через VPN",
+                          "Все приложения через VPN, кроме выбранных"
+                  };
+
+                  new AlertDialog.Builder(this)
+                          .setTitle("Выбор приложений для VPN")
+                          .setItems(options, (dialog, which) -> {
+                              if (which == 0) {
+                                  appMode = "all";
+                                  saveAppSettings();
+                                  showAppSettingsSavedMessage();
+                              } else if (which == 1) {
+                                  showAppListDialog("include");
+                              } else {
+                                  showAppListDialog("exclude");
+                              }
+                          })
+                          .setNegativeButton("Отмена", null)
+                          .show();
+              }
+
+              private List<LaunchableApp> getLaunchableApps() {
+                  PackageManager packageManager = getPackageManager();
+                  Intent launcherIntent = new Intent(Intent.ACTION_MAIN);
+                  launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+
+                  List<ResolveInfo> resolved = packageManager.queryIntentActivities(
+                          launcherIntent, 0
+                  );
+
+                  Map<String, LaunchableApp> unique = new HashMap<>();
+                  for (ResolveInfo info : resolved) {
+                      if (info.activityInfo == null) continue;
+                      String packageName = info.activityInfo.packageName;
+                      if (packageName == null || packageName.equals(getPackageName())) continue;
+                      if (unique.containsKey(packageName)) continue;
+
+                      CharSequence title = info.loadLabel(packageManager);
+                      String label = title == null ? packageName : title.toString();
+                      Drawable icon = info.loadIcon(packageManager);
+                      unique.put(packageName, new LaunchableApp(packageName, label, icon));
+                  }
+
+                  List<LaunchableApp> apps = new ArrayList<>(unique.values());
+                  Collections.sort(apps, (left, right) ->
+                          left.label.toLowerCase(Locale.ROOT)
+                                  .compareTo(right.label.toLowerCase(Locale.ROOT))
+                  );
+                  return apps;
+              }
+
+              private void showAppListDialog(String requestedMode) {
+                  List<LaunchableApp> apps = getLaunchableApps();
+                  if (apps.isEmpty()) {
+                      showWebMessage("Не удалось получить список установленных приложений.", true);
+                      return;
+                  }
+
+                  LinearLayout content = new LinearLayout(this);
+                  content.setOrientation(LinearLayout.VERTICAL);
+                  int pad = dp(8);
+                  content.setPadding(pad, pad, pad, pad);
+
+                  TextView description = new TextView(this);
+                  description.setText("Отметь приложения. Их выбор сохранится в Sigma VPN.");
+                  description.setTextColor(Color.rgb(185, 207, 194));
+                  description.setTextSize(13);
+                  description.setPadding(dp(12), dp(8), dp(12), dp(12));
+                  content.addView(description, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT
+                  ));
+
+                  ListView listView = new ListView(this);
+                  listView.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
+                  listView.setDividerHeight(dp(1));
+
+                  ArrayAdapter<LaunchableApp> adapter =
+                          new ArrayAdapter<LaunchableApp>(
+                                  this,
+                                  android.R.layout.simple_list_item_multiple_choice,
+                                  apps
+                          ) {
+                              @Override
+                              public View getView(int position, View convertView, ViewGroup parent) {
+                                  CheckedTextView row = (CheckedTextView) super.getView(
+                                          position, convertView, parent
+                                  );
+                                  LaunchableApp app = getItem(position);
+                                  row.setText(app.label);
+                                  row.setTextColor(Color.rgb(232, 244, 236));
+                                  row.setTextSize(14);
+                                  row.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+                                  if (app.icon != null) {
+                                      Drawable icon = app.icon.getConstantState() != null
+                                              ? app.icon.getConstantState().newDrawable().mutate()
+                                              : app.icon.mutate();
+                                      icon.setBounds(0, 0, dp(34), dp(34));
+                                      row.setCompoundDrawables(icon, null, null, null);
+                                      row.setCompoundDrawablePadding(dp(13));
+                                  }
+                                  return row;
+                              }
+                          };
+
+                  listView.setAdapter(adapter);
+                  for (int i = 0; i < apps.size(); i++) {
+                      listView.setItemChecked(i, selectedPackages.contains(apps.get(i).packageName));
+                  }
+
+                  content.addView(listView, new LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT, dp(380)
+                  ));
+
+                  AlertDialog dialog = new AlertDialog.Builder(this)
+                          .setTitle("Выбери приложения")
+                          .setView(content)
+                          .setPositiveButton("Сохранить", null)
+                          .setNegativeButton("Отмена", null)
+                          .create();
+
+                  dialog.setOnShowListener(ignored ->
+                          dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                              Set<String> chosen = new HashSet<>();
+                              for (int i = 0; i < apps.size(); i++) {
+                                  if (listView.isItemChecked(i)) {
+                                      chosen.add(apps.get(i).packageName);
+                                  }
+                              }
+
+                              if ("include".equals(requestedMode) && chosen.isEmpty()) {
+                                  showWebMessage("Отметь хотя бы одно приложение для этого режима.", true);
+                                  return;
+                              }
+
+                              appMode = requestedMode;
+                              selectedPackages = chosen;
+                              saveAppSettings();
+                              dialog.dismiss();
+                              showAppSettingsSavedMessage();
+                          })
+                  );
+
+                  dialog.show();
+              }
+
+              private int dp(int value) {
+                  return Math.round(value * getResources().getDisplayMetrics().density);
+              }
+
+              private void saveAppSettings() {
+                  getSharedPreferences(PREFS, MODE_PRIVATE)
+                          .edit()
+                          .putString(PREF_APP_MODE, appMode)
+                          .putStringSet(PREF_APP_PACKAGES, new HashSet<>(selectedPackages))
+                          .apply();
+                  updateAppsButton();
+              }
+
+              private void showAppSettingsSavedMessage() {
+                  if (connected) {
+                      showWebMessage(
+                              "Выбор сохранён. Отключи и подключи VPN заново, чтобы применить его.",
+                              false
+                      );
+                  } else {
+                      showWebMessage("Настройки выбора приложений сохранены.", false);
+                  }
+              }
+
+              private Set<String> getLaunchablePackageNames() {
+                  Intent launcherIntent = new Intent(Intent.ACTION_MAIN);
+                  launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+                  List<ResolveInfo> resolved = getPackageManager().queryIntentActivities(
+                          launcherIntent, 0
+                  );
+                  Set<String> packages = new HashSet<>();
+                  for (ResolveInfo info : resolved) {
+                      if (info.activityInfo != null) {
+                          String packageName = info.activityInfo.packageName;
+                          if (packageName != null && !packageName.equals(getPackageName())) {
+                              packages.add(packageName);
+                          }
+                      }
+                  }
+                  return packages;
+              }
+
+              // Creates a new immutable WireGuard Config while preserving the original
+              // addresses, DNS, keys, MTU, listen port and peers.
+              private Config applyAppRouting(
+                      Config original,
+                      String mode,
+                      Set<String> requestedPackages
+              ) throws Exception {
+                  Interface originalInterface = original.getInterface();
+
+                  Interface.Builder interfaceBuilder = new Interface.Builder()
+                          .setKeyPair(originalInterface.getKeyPair())
+                          .addAddresses(originalInterface.getAddresses())
+                          .addDnsServers(originalInterface.getDnsServers())
+                          .addDnsSearchDomains(originalInterface.getDnsSearchDomains());
+
+                  if (originalInterface.getListenPort().isPresent()) {
+                      interfaceBuilder.setListenPort(originalInterface.getListenPort().get());
+                  }
+                  if (originalInterface.getMtu().isPresent()) {
+                      interfaceBuilder.setMtu(originalInterface.getMtu().get());
+                  }
+
+                  Set<String> validPackages = new HashSet<>(requestedPackages);
+                  validPackages.retainAll(getLaunchablePackageNames());
+
+                  if ("include".equals(mode)) {
+                      if (validPackages.isEmpty()) {
+                          throw new IllegalStateException(
+                                  "Выбранные приложения не найдены. Открой список и выбери приложения заново."
+                          );
+                      }
+                      interfaceBuilder.includeApplications(validPackages);
+                  } else if ("exclude".equals(mode)) {
+                      interfaceBuilder.excludeApplications(validPackages);
+                  }
+
+                  return new Config.Builder()
+                          .setInterface(interfaceBuilder.build())
+                          .addPeers(original.getPeers())
+                          .build();
+              }
+
+              private void requestVpnPermission() {
                   if (!isValidCountry(selectedCountry)) {
                       showWebMessage("Сначала выбери страну.", true);
                       return;
                   }
 
                   if (!configFile(selectedCountry).isFile()) {
-                      showWebMessage(
-                              "Сначала импортируй файл .conf.", true
-                      );
+                      showWebMessage("Сначала импортируй файл .conf.", true);
+                      return;
+                  }
+
+                  if ("include".equals(appMode) && selectedPackages.isEmpty()) {
+                      showWebMessage("Сначала выбери приложения для VPN.", true);
                       return;
                   }
 
                   Intent permissionIntent = VpnService.prepare(this);
-
                   if (permissionIntent != null) {
-
                       try {
-                          startActivityForResult(
-                                  permissionIntent, VPN_PERMISSION
-                          );
+                          startActivityForResult(permissionIntent, VPN_PERMISSION);
                       } catch (Exception e) {
-                          showWebMessage(
-                                  "Не удалось запросить разрешение VPN.",
-                                  true
-                          );
+                          showWebMessage("Не удалось запросить разрешение VPN.", true);
                       }
-
                   } else {
                       startTunnel();
                   }
               }
 
               private GoBackend getBackend() {
-
                   GoBackend value = backend;
-
                   if (value == null) {
                       synchronized (MainActivity.class) {
-
                           value = backend;
-
                           if (value == null) {
-                              value = new GoBackend(
-                                      getApplicationContext()
-                              );
+                              value = new GoBackend(getApplicationContext());
                               backend = value;
                           }
                       }
                   }
-
                   return value;
               }
 
               private void startTunnel() {
-
                   final File file = configFile(selectedCountry);
+                  final String routingMode = appMode;
+                  final Set<String> routingPackages = new HashSet<>(selectedPackages);
 
-                  showWebMessage(
-                          "Запускается защищённое соединение…",
-                          false
-                  );
+                  showWebMessage("Запускается защищённое соединение…", false);
 
                   WORKER.execute(() -> {
-
-                      try (FileInputStream input =
-                                   new FileInputStream(file)) {
-
-                          Config config = Config.parse(input);
+                      try (FileInputStream input = new FileInputStream(file)) {
+                          Config original = Config.parse(input);
+                          Config routedConfig = applyAppRouting(
+                                  original, routingMode, routingPackages
+                          );
 
                           GoBackend activeBackend = getBackend();
-
                           activeBackend.setState(
                                   SIGMA_TUNNEL,
                                   Tunnel.State.UP,
-                                  config
+                                  routedConfig
                           );
 
-                          connected =
-                                  activeBackend.getState(SIGMA_TUNNEL)
-                                          == Tunnel.State.UP;
-
+                          connected = activeBackend.getState(SIGMA_TUNNEL) == Tunnel.State.UP;
                           dispatchStatus();
-
-                          dispatchMessage(
-                                  "Sigma VPN подключён.", false
-                          );
-
+                          dispatchMessage("Sigma VPN подключён.", false);
                       } catch (Exception e) {
-
                           connected = false;
                           dispatchStatus();
 
-                          dispatchMessage(
-                                  "Не удалось подключиться. Проверь конфигурацию и сервер.",
-                                  true
-                          );
+                          String message = "Не удалось подключиться. Проверь конфигурацию и сервер.";
+                          if (e instanceof IllegalStateException && e.getMessage() != null) {
+                              message = e.getMessage();
+                          }
+                          dispatchMessage(message, true);
                       }
                   });
               }
 
               private void stopTunnel() {
-
                   if (!connected || backend == null) {
                       showWebMessage("VPN уже выключен.", false);
                       return;
                   }
 
                   showWebMessage("Отключение VPN…", false);
-
                   WORKER.execute(() -> {
-
                       try {
-
-                          backend.setState(
-                                  SIGMA_TUNNEL,
-                                  Tunnel.State.DOWN,
-                                  null
-                          );
-
+                          backend.setState(SIGMA_TUNNEL, Tunnel.State.DOWN, null);
                           connected = false;
                           dispatchStatus();
-
-                          dispatchMessage(
-                                  "VPN отключён.", false
-                          );
-
+                          dispatchMessage("VPN отключён.", false);
                       } catch (Exception e) {
-
-                          dispatchMessage(
-                                  "Не удалось отключить VPN.", true
-                          );
+                          dispatchMessage("Не удалось отключить VPN.", true);
                       }
                   });
               }
 
               private void pushInitialState() {
-
                   if (webView == null) return;
 
-                  String js =
-                          "window.SigmaApp&&window.SigmaApp.onCountries("
-                                  + countriesJson() + ");";
+                  String js = "window.SigmaApp&&window.SigmaApp.onCountries("
+                          + countriesJson() + ");";
 
                   if (!selectedCountry.isEmpty()) {
-                      js +=
-                              "window.SigmaApp&&window.SigmaApp.onCountrySelected("
-                                      + JSONObject.quote(selectedCountry)
-                                      + ");";
+                      js += "window.SigmaApp&&window.SigmaApp.onCountrySelected("
+                              + JSONObject.quote(selectedCountry) + ");";
                   }
 
-                  js +=
-                          "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
-                                  + connected + "});";
-
+                  js += "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
+                          + connected + "});";
                   webView.evaluateJavascript(js, null);
               }
 
               private void pushCountryState() {
-
                   if (webView == null) return;
 
-                  String js =
-                          "window.SigmaApp&&window.SigmaApp.onCountries("
-                                  + countriesJson() + ");"
-                                  + "window.SigmaApp&&window.SigmaApp.onCountrySelected("
-                                  + JSONObject.quote(selectedCountry) + ");"
-                                  + "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
-                                  + connected + "});";
-
+                  String js = "window.SigmaApp&&window.SigmaApp.onCountries("
+                          + countriesJson() + ");"
+                          + "window.SigmaApp&&window.SigmaApp.onCountrySelected("
+                          + JSONObject.quote(selectedCountry) + ");"
+                          + "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
+                          + connected + "});";
                   webView.evaluateJavascript(js, null);
               }
 
-              private void showWebMessage(
-                      String message,
-                      boolean error
-              ) {
-
+              private void showWebMessage(String message, boolean error) {
                   if (webView == null) return;
-
-                  String js =
-                          "window.showToast&&window.showToast("
-                                  + JSONObject.quote(message)
-                                  + "," + error + ");";
-
+                  String js = "window.showToast&&window.showToast("
+                          + JSONObject.quote(message) + "," + error + ");";
                   webView.evaluateJavascript(js, null);
               }
 
               private static void dispatchStatus() {
-
                   MainActivity activity = currentActivity.get();
-
                   if (activity != null) {
-
                       activity.runOnUiThread(() -> {
-
                           if (activity.webView != null) {
-
                               activity.webView.evaluateJavascript(
                                       "window.SigmaApp&&window.SigmaApp.onStatus({connected:"
                                               + connected + "});",
@@ -702,13 +902,8 @@ jobs:
                   }
               }
 
-              private static void dispatchMessage(
-                      String message,
-                      boolean error
-              ) {
-
+              private static void dispatchMessage(String message, boolean error) {
                   MainActivity activity = currentActivity.get();
-
                   if (activity != null) {
                       activity.runOnUiThread(
                               () -> activity.showWebMessage(message, error)
@@ -718,7 +913,6 @@ jobs:
 
               @Override
               protected void onDestroy() {
-
                   if (currentActivity.get() == this) {
                       currentActivity.clear();
                   }
@@ -741,10 +935,8 @@ jobs:
           from pathlib import Path
 
           source = Path("Icon.png")
-
           if not source.is_file():
               source = Path("icon.png")
-
           if not source.is_file():
               raise FileNotFoundError(
                   "Upload Icon.png or icon.png to the repository root."
@@ -764,68 +956,51 @@ jobs:
           for density, size in sizes.items():
               folder = Path(f"app/src/main/res/mipmap-{density}")
               folder.mkdir(parents=True, exist_ok=True)
-
-              icon = image.resize(
-                  (size, size),
-                  Image.Resampling.LANCZOS
-              )
+              icon = image.resize((size, size), Image.Resampling.LANCZOS)
               icon.save(folder / "ic_launcher.png")
 
               mask = Image.new("L", (size, size), 0)
               draw = ImageDraw.Draw(mask)
               draw.ellipse((0, 0, size - 1, size - 1), fill=255)
-
               round_icon = icon.copy()
               round_icon.putalpha(mask)
               round_icon.save(folder / "ic_launcher_round.png")
 
           folder = Path("app/src/main/res/drawable-nodpi")
           folder.mkdir(parents=True, exist_ok=True)
-
           canvas_size = 432
           foreground = Image.new(
               "RGBA", (canvas_size, canvas_size), (0, 0, 0, 0)
           )
-
           artwork_size = int(canvas_size * 0.72)
           artwork = image.resize(
-              (artwork_size, artwork_size),
-              Image.Resampling.LANCZOS
+              (artwork_size, artwork_size), Image.Resampling.LANCZOS
           )
-
           position = (
               (canvas_size - artwork_size) // 2,
-              (canvas_size - artwork_size) // 2
+              (canvas_size - artwork_size) // 2,
           )
-
           foreground.alpha_composite(artwork, position)
           foreground.save(folder / "ic_launcher_foreground.png")
 
           folder = Path("app/src/main/res/mipmap-anydpi-v26")
           folder.mkdir(parents=True, exist_ok=True)
-
           adaptive_xml = """\
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
               <background android:drawable="@color/ic_launcher_background"/>
               <foreground android:drawable="@drawable/ic_launcher_foreground"/>
           </adaptive-icon>
           """
-
-          (folder / "ic_launcher.xml").write_text(
-              adaptive_xml, encoding="utf-8"
-          )
-          (folder / "ic_launcher_round.xml").write_text(
-              adaptive_xml, encoding="utf-8"
-          )
+          (folder / "ic_launcher.xml").write_text(adaptive_xml, encoding="utf-8")
+          (folder / "ic_launcher_round.xml").write_text(adaptive_xml, encoding="utf-8")
 
           folder = Path("app/src/main/res/values")
           folder.mkdir(parents=True, exist_ok=True)
-
           (folder / "ic_launcher_background.xml").write_text(
               """<resources>
               <color name="ic_launcher_background">#080018</color>
           </resources>""",
-              encoding="utf-8"
+              encoding="utf-8",
           )
 
           print("Sigma VPN icons generated successfully!")
@@ -838,7 +1013,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           APK="app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -s "$APK" ]; then
@@ -847,17 +1021,13 @@ jobs:
           fi
 
           mkdir -p release
-
           cp "$APK" release/SigmaVPN.apk
 
           cd release
           zip -0 SigmaVPN-Android.zip SigmaVPN.apk
-
           unzip -t SigmaVPN-Android.zip
-
           test -s SigmaVPN.apk
           test -s SigmaVPN-Android.zip
-
           echo "Files ready:"
           ls -lh SigmaVPN.apk SigmaVPN-Android.zip
 
