@@ -5,7 +5,7 @@ on:
   push:
     paths:
       - 'index.html'
-      - 'sigma-vpn-icon.png'
+      - 'Icon.png'
       - '.github/workflows/main.yml'
 
 permissions:
@@ -739,11 +739,11 @@ jobs:
           from PIL import Image, ImageDraw
           from pathlib import Path
 
-          source = Path("sigma-vpn-icon.png")
+          source = Path("Icon.png")
 
           if not source.exists():
               raise FileNotFoundError(
-                  "Upload sigma-vpn-icon.png to the repository root first"
+                  "Upload Icon.png to the repository root first"
               )
 
           image = Image.open(source).convert("RGBA")
