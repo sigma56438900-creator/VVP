@@ -1,0 +1,35 @@
+name: Request Sigma VPN APK build from an Issue
+
+on:
+  issues:
+    types: [opened]
+
+# This workflow only asks the existing Android build workflow to run.
+# It does not change the APK build steps in main.yml.
+permissions:
+  actions: write
+  contents: read
+  issues: write
+
+jobs:
+  request-build:
+    if: >-
+      github.actor == 'sigma56438900-creator' &&
+      github.event.issue.title == '[BUILD APK]'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger the existing APK workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh workflow run main.yml --ref main
+
+      - name: Close the build request issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue close "$ISSUE_NUMBER"             --repo "$GH_REPO"             --comment "Запрос сборки Sigma VPN принят. Проверьте вкладку Actions."
